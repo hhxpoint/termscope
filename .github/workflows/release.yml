@@ -62,8 +62,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${{ github.ref_name }}" `
-            termscope-windows-x64.zip `
-            dist/SHA256SUMS.txt `
-            --title "TermScope ${{ github.ref_name }}" `
-            --notes "Windows desktop app (`TermScope-windows-x64.exe`) and CLI (`termscope-cli-windows-x64.exe`) inside the zip. See CHANGELOG.md and README.md for details."
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag termscope-windows-x64.zip dist/SHA256SUMS.txt --clobber
+          } else {
+            gh release create $tag `
+              termscope-windows-x64.zip `
+              dist/SHA256SUMS.txt `
+              --title "TermScope $tag" `
+              --notes "Windows desktop app (TermScope-windows-x64.exe) and CLI (termscope-cli-windows-x64.exe) inside the zip. See CHANGELOG.md and README.md for details."
+          }
