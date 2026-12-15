@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/termscope-core",
+    "crates/termscope-terminal",
+    "crates/termscope-sys",
+    "crates/termscope-daemon",
+    "crates/termscope-cli",
+    "src-tauri",
+]
+default-members = [
+    "src-tauri",
+    "crates/termscope-core",
+    "crates/termscope-terminal",
+    "crates/termscope-sys",
+    "crates/termscope-daemon",
+    "crates/termscope-cli",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/hhxpoint/termscope"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "allow"
+panic_in_result_fn = "warn"
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+dbg_macro = "warn"
+todo = "warn"
+wildcard_imports = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,26 @@
+[package]
+name = "termscope-cli"
+description = "Command-line front end and daemon runner for TermScope"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "termscope-cli"
+path = "src/main.rs"
+
+[dependencies]
+termscope-core = { path = "../termscope-core" }
+termscope-sys = { path = "../termscope-sys" }
+termscope-daemon = { path = "../termscope-daemon" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints]
+workspace = true

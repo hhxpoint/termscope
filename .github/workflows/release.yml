@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows release package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build release binaries
+        run: cargo build --release -p termscope-app -p termscope-cli
+
+      - name: Package executables
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/TermScope.exe dist/TermScope-windows-x64.exe
+          Copy-Item target/release/termscope-cli.exe dist/termscope-cli-windows-x64.exe
+          Get-ChildItem dist | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Compress-Archive -Path dist/* -DestinationPath termscope-windows-x64.zip
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: termscope-windows-x64
+          path: |
+            termscope-windows-x64.zip
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" `
+            termscope-windows-x64.zip `
+            dist/SHA256SUMS.txt `
+            --title "TermScope ${{ github.ref_name }}" `
+            --notes "Windows desktop app (`TermScope-windows-x64.exe`) and CLI (`termscope-cli-windows-x64.exe`) inside the zip. See CHANGELOG.md and README.md for details."

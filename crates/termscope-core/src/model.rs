@@ -1,0 +1,316 @@
+//! Serializable snapshot model shared by the CLI, the HTTP API and the UI.
+
+use serde::{Deserialize, Serialize};
+
+/// Bumped whenever the JSON shape of [`Snapshot`] changes incompatibly.
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
+/// A single process as observed at one sampling instant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub parent_pid: Option<u32>,
+    pub name: String,
+    /// Full path of the executable when it could be read.
+    pub exe: Option<String>,
+    /// Command line joined with spaces (lossy) when available.
+    pub cmd: Option<String>,
+    /// Share of the machine's total CPU capacity in percent (`0.0..=100.0`).
+    ///
+    /// A single fully busy core on an 8-core machine reads `12.5`, matching
+    /// Task Manager's notion of CPU usage.
+    pub cpu_percent: f32,
+    /// Resident / working-set memory in bytes.
+    pub memory_bytes: u64,
+    pub virtual_memory_bytes: u64,
+    pub status: String,
+    /// Process creation time, seconds since the UNIX epoch.
+    ///
+    /// Together with `pid` this identifies a process instance, which lets us
+    /// refuse to act on a recycled PID.
+    pub start_time_secs: u64,
+    pub run_time_secs: u64,
+    pub disk: DiskUsage,
+}
+
+/// Per-process disk I/O. `read_bytes`/`written_bytes` are deltas since the
+/// previous sample, the `total_*` counters are cumulative since process start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskUsage {
+    pub read_bytes: u64,
+    pub written_bytes: u64,
+    pub total_read_bytes: u64,
+    pub total_written_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskInfo {
+    pub name: String,
+    pub mount_point: String,
+    pub file_system: String,
+    pub kind: String,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub removable: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkInfo {
+    pub interface: String,
+    /// Bytes received since the previous sample.
+    pub received_bytes: u64,
+    /// Bytes transmitted since the previous sample.
+    pub transmitted_bytes: u64,
+    pub total_received_bytes: u64,
+    pub total_transmitted_bytes: u64,
+}
+
+/// Machine-wide metrics at one sampling instant.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SystemOverview {
+    pub hostname: Option<String>,
+    pub os_version: Option<String>,
+    /// Total CPU usage across all cores in percent (`0.0..=100.0`).
+    pub cpu_percent: f32,
+    pub per_core_percent: Vec<f32>,
+    pub cpu_count: usize,
+    pub mem_total_bytes: u64,
+    pub mem_used_bytes: u64,
+    pub mem_available_bytes: u64,
+    pub swap_total_bytes: u64,
+    pub swap_used_bytes: u64,
+    pub uptime_secs: u64,
+    pub process_count: usize,
+    pub disks: Vec<DiskInfo>,
+    pub networks: Vec<NetworkInfo>,
+}
+
+/// One complete observation of the machine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub schema_version: u32,
+    pub seq: u64,
+    /// UNIX epoch milliseconds.
+    pub taken_at_ms: u64,
+    pub system: SystemOverview,
+    pub processes: Vec<ProcessInfo>,
+}
+
+impl Snapshot {
+    pub fn find(&self, pid: u32) -> Option<&ProcessInfo> {
+        self.processes.iter().find(|p| p.pid == pid)
+    }
+}
+
+/// Sort orders understood by the CLI and the HTTP API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessSort {
+    #[default]
+    Cpu,
+    Memory,
+    Pid,
+    Name,
+}
+
+impl ProcessSort {
+    /// Parses the wire/CLI spelling. `mem` and `memory` are both accepted.
+    pub fn parse(input: &str) -> Option<Self> {
+        match input.trim().to_ascii_lowercase().as_str() {
+            "cpu" => Some(Self::Cpu),
+            "mem" | "memory" => Some(Self::Memory),
+            "pid" => Some(Self::Pid),
+            "name" => Some(Self::Name),
+            _ => None,
+        }
+    }
+}
+
+/// Sorts in place with a deterministic tie-breaker on PID so that repeated
+/// `ps` calls over identical data produce identical output.
+pub fn sort_processes(processes: &mut [ProcessInfo], sort: ProcessSort) {
+    match sort {
+        ProcessSort::Cpu => processes.sort_by(|a, b| {
+            b.cpu_percent
+                .total_cmp(&a.cpu_percent)
+                .then_with(|| a.pid.cmp(&b.pid))
+        }),
+        ProcessSort::Memory => processes.sort_by(|a, b| {
+            b.memory_bytes
+                .cmp(&a.memory_bytes)
+                .then_with(|| a.pid.cmp(&b.pid))
+        }),
+        ProcessSort::Pid => processes.sort_by_key(|p| p.pid),
+        ProcessSort::Name => processes.sort_by(|a, b| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+                .then_with(|| a.pid.cmp(&b.pid))
+        }),
+    }
+}
+
+/// Minimal parent/child link for tree walks that do not need full snapshots
+/// (e.g. closing a terminal session via a quick process table).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessLink {
+    pub pid: u32,
+    pub parent_pid: Option<u32>,
+}
+
+/// Returns all PIDs below `root_pid` in breadth-first order (root excluded).
+///
+/// Handles orphaned parent links and malformed self-cycles without looping.
+/// `links` does not need to be sorted.
+pub fn collect_descendant_pids(links: &[ProcessLink], root_pid: u32) -> Vec<u32> {
+    let mut children: Vec<(u32, u32)> = links
+        .iter()
+        .filter_map(|link| link.parent_pid.map(|parent| (parent, link.pid)))
+        .filter(|(parent, child)| parent != child)
+        .collect();
+    children.sort_unstable();
+
+    let mut visited = vec![root_pid];
+    let mut order = Vec::new();
+    let mut frontier = vec![root_pid];
+    while let Some(parent) = frontier.pop() {
+        for &(_, child) in children.iter().filter(|(p, _)| *p == parent) {
+            if !visited.contains(&child) {
+                visited.push(child);
+                order.push(child);
+                frontier.push(child);
+            }
+        }
+    }
+    order
+}
+
+/// Returns all descendants of `root_pid` in breadth-first order (root excluded).
+pub fn collect_descendants(processes: &[ProcessInfo], root_pid: u32) -> Vec<u32> {
+    let links: Vec<ProcessLink> = processes
+        .iter()
+        .map(|p| ProcessLink {
+            pid: p.pid,
+            parent_pid: p.parent_pid,
+        })
+        .collect();
+    collect_descendant_pids(&links, root_pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc(pid: u32, parent: Option<u32>, name: &str, cpu: f32, mem: u64) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            parent_pid: parent,
+            name: name.to_string(),
+            exe: None,
+            cmd: None,
+            cpu_percent: cpu,
+            memory_bytes: mem,
+            virtual_memory_bytes: 0,
+            status: "Run".to_string(),
+            start_time_secs: 0,
+            run_time_secs: 0,
+            disk: DiskUsage::default(),
+        }
+    }
+
+    #[test]
+    fn descendants_are_collected_breadth_first() {
+        let procs = vec![
+            proc(1, None, "init", 0.0, 0),
+            proc(10, Some(1), "shell", 0.0, 0),
+            proc(11, Some(10), "child", 0.0, 0),
+            proc(12, Some(1), "sibling", 0.0, 0),
+            proc(13, Some(11), "grandchild", 0.0, 0),
+            proc(99, None, "unrelated", 0.0, 0),
+        ];
+        let mut kids = collect_descendants(&procs, 1);
+        kids.sort_unstable();
+        assert_eq!(kids, vec![10, 11, 12, 13]);
+        assert_eq!(collect_descendants(&procs, 10), vec![11, 13]);
+        assert!(collect_descendants(&procs, 13).is_empty());
+        assert!(collect_descendants(&procs, 99).is_empty());
+        assert!(collect_descendants(&procs, 404).is_empty());
+    }
+
+    #[test]
+    fn descendants_survive_cycles() {
+        let procs = vec![
+            proc(1, Some(2), "a", 0.0, 0),
+            proc(2, Some(1), "b", 0.0, 0),
+            proc(3, Some(3), "self", 0.0, 0),
+        ];
+        let mut kids = collect_descendants(&procs, 1);
+        kids.sort_unstable();
+        assert_eq!(kids, vec![2]);
+        assert!(collect_descendants(&procs, 3).is_empty());
+    }
+
+    #[test]
+    fn sorting_is_deterministic() {
+        let mut procs = vec![
+            proc(30, None, "beta", 5.0, 100),
+            proc(10, None, "Alpha", 5.0, 300),
+            proc(20, None, "gamma", 50.0, 50),
+        ];
+        sort_processes(&mut procs, ProcessSort::Cpu);
+        let order: Vec<u32> = procs.iter().map(|p| p.pid).collect();
+        assert_eq!(order, vec![20, 10, 30]);
+
+        sort_processes(&mut procs, ProcessSort::Memory);
+        let order: Vec<u32> = procs.iter().map(|p| p.pid).collect();
+        assert_eq!(order, vec![10, 30, 20]);
+
+        sort_processes(&mut procs, ProcessSort::Name);
+        let order: Vec<u32> = procs.iter().map(|p| p.pid).collect();
+        assert_eq!(order, vec![10, 30, 20]);
+
+        sort_processes(&mut procs, ProcessSort::Pid);
+        let order: Vec<u32> = procs.iter().map(|p| p.pid).collect();
+        assert_eq!(order, vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn lightweight_links_support_tree_walks() {
+        let links = vec![
+            ProcessLink {
+                pid: 100,
+                parent_pid: None,
+            },
+            ProcessLink {
+                pid: 101,
+                parent_pid: Some(100),
+            },
+            ProcessLink {
+                pid: 102,
+                parent_pid: Some(101),
+            },
+            ProcessLink {
+                pid: 103,
+                parent_pid: Some(100),
+            },
+            ProcessLink {
+                pid: 104,
+                parent_pid: Some(999),
+            },
+        ];
+        let mut kids = collect_descendant_pids(&links, 100);
+        kids.sort_unstable();
+        assert_eq!(kids, vec![101, 102, 103]);
+        assert_eq!(collect_descendant_pids(&links, 999), vec![104]);
+        assert!(collect_descendant_pids(&links, 104).is_empty());
+    }
+
+    #[test]
+    fn process_sort_parse_is_case_insensitive() {
+        assert_eq!(ProcessSort::parse("CPU"), Some(ProcessSort::Cpu));
+        assert_eq!(ProcessSort::parse(" mem "), Some(ProcessSort::Memory));
+        assert_eq!(ProcessSort::parse("memory"), Some(ProcessSort::Memory));
+        assert_eq!(ProcessSort::parse("pid"), Some(ProcessSort::Pid));
+        assert_eq!(ProcessSort::parse("nope"), None);
+    }
+}

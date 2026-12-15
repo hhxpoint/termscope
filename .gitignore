@@ -1,0 +1,19 @@
+/target
+**/*.rs.bk
+*.log
+.tmp/
+.env
+.env.*
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Frontend / Tauri generated output
+web/node_modules/
+web/dist/
+src-tauri/gen/
+.tmp/

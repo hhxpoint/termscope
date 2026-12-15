@@ -1,0 +1,25 @@
+[package]
+name = "termscope-daemon"
+description = "Collector loop and local HTTP/WebSocket API for TermScope"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+termscope-core = { path = "../termscope-core" }
+termscope-sys = { path = "../termscope-sys" }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "net", "time"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+termscope-terminal = { path = "../termscope-terminal" }
+base64 = "0.23.1"
+tower-http = { version = "0.7.1", features = ["cors"] }
+
+[lints]
+workspace = true

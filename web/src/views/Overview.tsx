@@ -1,0 +1,229 @@
+import type { TerminalInfo } from '../types';
+import type { HistoryPoint } from '../App';
+import { Sparkline } from '../components/Sparkline';
+import {
+  formatBytes,
+  formatClock,
+  formatMiB,
+  formatPercent,
+  formatUptime,
+  percentOf,
+  truncate,
+} from '../format';
+import type { Snapshot } from '../types';
+
+interface OverviewProps {
+  snapshot: Snapshot | null;
+  history: HistoryPoint[];
+  terminals: TerminalInfo[];
+  live: boolean;
+  onOpenProcesses: (filter?: string) => void;
+  onOpenTerminals: () => void;
+}
+
+export function Overview({ snapshot, history, terminals, live, onOpenProcesses, onOpenTerminals }: OverviewProps) {
+  if (!snapshot) {
+    return (
+      <div className="view">
+        <header className="view-header">
+          <div>
+            <h1>总览</h1>
+            <p>正在等待第一个采样点…</p>
+          </div>
+        </header>
+        <div className="empty-state">
+          <div className="spinner" />
+          <span>TermScope 正在采集系统指标（首次采样约需 0.5 秒）</span>
+        </div>
+      </div>
+    );
+  }
+
+  const { system, processes } = snapshot;
+  const memPct = percentOf(system.mem_used_bytes, system.mem_total_bytes);
+  const runningTerminals = terminals.filter((terminal) => terminal.status === 'running').length;
+  const topProcesses = [...processes].sort((a, b) => b.cpu_percent - a.cpu_percent || a.pid - b.pid).slice(0, 8);
+  const maxProcessCpu = Math.max(1, ...topProcesses.map((process) => process.cpu_percent));
+  const networks = [...system.networks]
+    .sort((a, b) => b.total_received_bytes + b.total_transmitted_bytes - (a.total_received_bytes + a.total_transmitted_bytes))
+    .slice(0, 5);
+
+  return (
+    <div className="view">
+      <header className="view-header">
+        <div>
+          <h1>总览</h1>
+          <p>
+            {system.hostname ?? '未知主机'} · {system.os_version ?? 'Windows'} · 运行 {formatUptime(system.uptime_secs)}
+          </p>
+        </div>
+        <div className="header-meta">
+          <span className={`status-pill ${live ? 'ok' : 'warn'}`}>{live ? '实时' : '重连中'}</span>
+          <span className="mono muted">采样 #{snapshot.seq} · {formatClock(snapshot.taken_at_ms)}</span>
+        </div>
+      </header>
+
+      <section className="stats-grid">
+        <article className="stat-card">
+          <div className="stat-head">
+            <span className="stat-label">CPU 占用</span>
+            <span className="stat-tag">{system.cpu_count} 逻辑核心</span>
+          </div>
+          <div className="stat-value">{formatPercent(system.cpu_percent)}</div>
+          <Sparkline values={history.map((point) => point.cpu)} color="#2dd4bf" max={100} />
+        </article>
+        <article className="stat-card">
+          <div className="stat-head">
+            <span className="stat-label">内存占用</span>
+            <span className="stat-tag">{formatBytes(system.mem_total_bytes)} 总量</span>
+          </div>
+          <div className="stat-value">{formatPercent(memPct)}</div>
+          <Sparkline values={history.map((point) => point.mem)} color="#60a5fa" max={100} />
+          <div className="stat-sub">
+            {formatBytes(system.mem_used_bytes)} 已用 · {formatBytes(system.mem_available_bytes)} 可用
+          </div>
+        </article>
+        <article className="stat-card">
+          <div className="stat-head">
+            <span className="stat-label">进程</span>
+            <span className="stat-tag">实时枚举</span>
+          </div>
+          <div className="stat-value">{system.process_count}</div>
+          <div className="stat-sub">
+            最高 CPU：{topProcesses[0] ? `${truncate(topProcesses[0].name, 20)} (${formatPercent(topProcesses[0].cpu_percent)})` : '—'}
+          </div>
+          <button className="link-btn" onClick={() => onOpenProcesses()}>
+            查看全部进程 →
+          </button>
+        </article>
+        <article className="stat-card">
+          <div className="stat-head">
+            <span className="stat-label">终端会话</span>
+            <span className="stat-tag">ConPTY</span>
+          </div>
+          <div className="stat-value">{runningTerminals}</div>
+          <div className="stat-sub">运行中 / 共 {terminals.length} 个会话</div>
+          <button className="link-btn" onClick={onOpenTerminals}>
+            进入终端管理 →
+          </button>
+        </article>
+      </section>
+
+      <section className="overview-grid">
+        <div className="panel cores-panel">
+          <div className="panel-head">
+            <h2>CPU 各核心</h2>
+            <span className="panel-hint">{system.cpu_count} 线程</span>
+          </div>
+          <div className="core-grid">
+            {system.per_core_percent.map((value, index) => (
+              <div className="core-cell" key={index}>
+                <div className="core-bar">
+                  <div
+                    className={`core-fill ${value > 80 ? 'hot' : value > 50 ? 'warm' : ''}`}
+                    style={{ height: `${Math.max(3, Math.min(100, value))}%` }}
+                  />
+                </div>
+                <span className="core-label mono">{index}</span>
+                <span className="core-value mono">{Math.round(value)}%</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="panel top-panel">
+          <div className="panel-head">
+            <h2>CPU 占用最高的进程</h2>
+            <button className="link-btn" onClick={() => onOpenProcesses()}>
+              全部 →
+            </button>
+          </div>
+          <div className="mini-table">
+            {topProcesses.map((process) => (
+              <button
+                key={process.pid}
+                className="mini-row"
+                onClick={() => onOpenProcesses(String(process.pid))}
+                title={`点击查看 ${process.name} 的详情`}
+              >
+                <span className="mini-name">
+                  <span className="mono muted">#{process.pid}</span>
+                  <span className="ellipsis">{process.name}</span>
+                </span>
+                <span className="mini-bar">
+                  <span style={{ width: `${(process.cpu_percent / maxProcessCpu) * 100}%` }} />
+                </span>
+                <span className="mini-cpu mono">{formatPercent(process.cpu_percent)}</span>
+                <span className="mini-mem mono">{formatMiB(process.memory_bytes)} MiB</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="side-stack">
+          <div className="panel">
+            <div className="panel-head">
+              <h2>磁盘</h2>
+            </div>
+            <div className="disk-list">
+              {system.disks.map((disk) => {
+                const used = percentOf(disk.total_bytes - disk.available_bytes, disk.total_bytes);
+                return (
+                  <div className="disk-item" key={disk.mount_point}>
+                    <div className="disk-head">
+                      <span className="disk-mount mono">{disk.mount_point}</span>
+                      <span className="disk-name ellipsis">{truncate(disk.name, 18)}</span>
+                      <span className="disk-pct mono">{formatPercent(used, 0)}</span>
+                    </div>
+                    <div className="bar">
+                      <span style={{ width: `${Math.min(100, used)}%` }} className={used > 90 ? 'danger' : ''} />
+                    </div>
+                    <div className="disk-foot muted">
+                      {formatBytes(disk.total_bytes - disk.available_bytes)} 已用 · {formatBytes(disk.available_bytes)} 可用 · {disk.file_system}
+                      {disk.removable ? ' · 可移动' : ''}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="panel">
+            <div className="panel-head">
+              <h2>网络累计流量</h2>
+            </div>
+            <div className="net-list">
+              {networks.map((network) => (
+                <div className="net-row" key={network.interface}>
+                  <span className="net-name ellipsis" title={network.interface}>
+                    {truncate(network.interface, 22)}
+                  </span>
+                  <span className="mono down">↓ {formatBytes(network.total_received_bytes)}</span>
+                  <span className="mono up">↑ {formatBytes(network.total_transmitted_bytes)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="panel">
+            <div className="panel-head">
+              <h2>系统信息</h2>
+            </div>
+            <dl className="kv">
+              <dt>交换区</dt>
+              <dd className="mono">
+                {formatBytes(system.swap_used_bytes)} / {formatBytes(system.swap_total_bytes)}
+              </dd>
+              <dt>主机名</dt>
+              <dd className="mono">{system.hostname ?? '—'}</dd>
+              <dt>系统版本</dt>
+              <dd className="ellipsis" title={system.os_version ?? ''}>
+                {system.os_version ?? '—'}
+              </dd>
+            </dl>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
