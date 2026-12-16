@@ -188,6 +188,12 @@ select {
   color: #7fd8ce;
 }
 
+.new-window-btn {
+  margin-top: 4px;
+  border-style: dashed;
+  border-color: var(--border);
+}
+
 .nav-badge {
   margin-left: auto;
   font-family: var(--mono);

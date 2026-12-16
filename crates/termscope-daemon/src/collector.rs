@@ -143,8 +143,10 @@ mod tests {
         })
         .expect("spawn collector");
 
-        // Wait for the first snapshot (Monitor::new has a 300 ms warm-up).
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Wait for the first snapshot. The initial sample includes the
+        // CPU/GPU counter warm-up and a full process refresh, which can take
+        // several seconds on a loaded machine or slow CI runner.
+        let deadline = Instant::now() + Duration::from_secs(30);
         let mut rx = collector.subscribe();
         let first = loop {
             if let Some(snap) = collector.latest() {

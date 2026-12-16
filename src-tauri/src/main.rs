@@ -15,12 +15,13 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 use termscope_daemon::{spawn_collector, AppState, CollectorConfig, CollectorHandle};
 use termscope_terminal::TerminalManager;
@@ -136,6 +137,30 @@ fn set_autostart(enabled: bool) -> Result<bool, String> {
     Ok(autostart_enabled())
 }
 
+/// Labels for additional windows created at runtime (`win-1`, `win-2`, ...).
+static EXTRA_WINDOW_SEQ: AtomicU32 = AtomicU32::new(1);
+
+/// Opens another TermScope window backed by the same collector, terminal
+/// manager and loopback API. Multiple windows are the supported way to "run
+/// TermScope a second time" — like extra windows of a browser or terminal app.
+fn open_new_window(app: &AppHandle) -> tauri::Result<String> {
+    let seq = EXTRA_WINDOW_SEQ.fetch_add(1, Ordering::SeqCst);
+    let label = format!("win-{seq}");
+    let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
+        .title("TermScope")
+        .inner_size(1320.0, 860.0)
+        .min_inner_size(1000.0, 640.0)
+        .center()
+        .build()?;
+    let _ = window.set_focus();
+    Ok(label)
+}
+
+#[tauri::command]
+fn new_window(app: AppHandle) -> Result<String, String> {
+    open_new_window(&app).map_err(|err| err.to_string())
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -146,9 +171,10 @@ fn show_main_window(app: &AppHandle) {
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "显示 TermScope", true, None::<&str>)?;
+    let new_window_item = MenuItem::with_id(app, "new-window", "新建窗口", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_item, &separator, &quit_item])?;
+    let menu = Menu::with_items(app, &[&show_item, &new_window_item, &separator, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id("termscope-tray")
         .tooltip("TermScope - 终端与进程驾驶舱")
@@ -156,6 +182,12 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
+            "new-window" => {
+                if let Err(err) = open_new_window(app) {
+                    tracing::error!("failed to open new window: {err}");
+                    show_main_window(app);
+                }
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -185,8 +217,16 @@ fn main() {
         .try_init();
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // Launching the executable again opens another window instead of
+            // just focusing the existing one. The autostart entry passes
+            // `--minimized`, which should only bring up the main window.
+            if args.iter().any(|arg| arg == "--minimized") {
+                show_main_window(app);
+            } else if let Err(err) = open_new_window(app) {
+                tracing::error!("failed to open new window: {err}");
+                show_main_window(app);
+            }
         }))
         .setup(|app| {
             let config = load_config();
@@ -266,14 +306,17 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window hides TermScope to the tray; quit from the
-            // tray menu to actually exit.
+            // Closing the main window hides TermScope to the tray; extra
+            // windows (win-*) close normally like regular windows. Quit from
+            // the tray menu to stop the backend.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
         })
-        .invoke_handler(tauri::generate_handler![app_info, set_autostart])
+        .invoke_handler(tauri::generate_handler![app_info, set_autostart, new_window])
         .build(tauri::generate_context!())
         .expect("failed to build TermScope application")
         .run(|_, _| {});

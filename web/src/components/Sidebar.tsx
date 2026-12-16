@@ -1,7 +1,9 @@
 import type { AppInfo } from '../types';
 import type { ViewKey } from '../App';
+import { openNewWindow } from '../api';
 import {
   IconOverview,
+  IconPlus,
   IconProcesses,
   IconSettings,
   IconShield,
@@ -64,6 +66,19 @@ export function Sidebar({ view, onNavigate, info, live, terminalCount }: Sidebar
             {key === 'terminals' && terminalCount > 0 && <span className="nav-badge">{terminalCount}</span>}
           </button>
         ))}
+        <button
+          className="nav-item new-window-btn"
+          onClick={() => {
+            void openNewWindow().catch((err) => console.error('failed to open a new window', err));
+          }}
+          title="新建一个 TermScope 窗口（与当前窗口共享同一后端数据）"
+        >
+          <IconPlus size={18} />
+          <span className="nav-text">
+            <span className="nav-label">新建窗口</span>
+            <span className="nav-hint">多窗口共享后端</span>
+          </span>
+        </button>
       </nav>
 
       <div className="sidebar-footer">

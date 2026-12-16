@@ -143,3 +143,12 @@ export function wsTerminal(id: string): WebSocket {
 export async function setAutostart(enabled: boolean): Promise<boolean> {
   return invoke<boolean>('set_autostart', { enabled });
 }
+
+/** Opens another TermScope window backed by the same backend (browser dev: new tab). */
+export async function openNewWindow(): Promise<void> {
+  if (isTauri()) {
+    await invoke<string>('new_window');
+  } else {
+    window.open(window.location.href, '_blank', 'noopener');
+  }
+}

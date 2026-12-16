@@ -4,6 +4,16 @@ All notable changes to TermScope are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-16
+
+### Added
+- **Multi-window support** (single backend, many windows): the collector, terminal manager and loopback API stay in one process while any number of TermScope windows can be opened — launching the executable again, tray menu **新建窗口**, or the new sidebar **新建窗口** button (browser dev mode opens a new tab). All windows share live data, terminals and the same API port with no conflicts.
+- `new_window` Tauri command and `win-*` window labels; capability pattern updated to cover runtime windows.
+
+### Changed
+- Re-launching the executable no longer just focuses the existing window; it opens an additional window (the `--minimized` autostart argument still only reveals the main window).
+- Closing the `main` window hides TermScope to the tray; extra windows close normally.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
@@ -47,6 +57,7 @@ All notable changes to TermScope are documented here. The format follows
 - Rust workspace foundations: `termscope-core` (snapshot model, process tree/sort, history ring, safety policy), `termscope-sys` (sysinfo monitor, Win32 wrappers for critical-process check, PID-checked termination, working-set trimming, elevation check), `termscope-daemon` (sampler thread, HTTP/WS API), and `termscope-cli` (`ps`, `sys`, `top`, `kill`, `trim`, `serve`).
 - Local loopback HTTP + WebSocket API with bearer-token auth, constant-time token comparison, protected-process list + `IsProcessCritical` guard, and history ring endpoint.
 
+[0.3.1]: https://github.com/hhxpoint/termscope/releases/tag/v0.3.1
 [0.3.0]: https://github.com/hhxpoint/termscope/releases/tag/v0.3.0
 [0.2.0]: https://github.com/hhxpoint/termscope/releases/tag/v0.2.0
 [0.1.0]: https://github.com/hhxpoint/termscope/releases/tag/v0.1.0

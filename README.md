@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hhxpoint/termscope/actions/workflows/ci.yml/badge.svg)](https://github.com/hhxpoint/termscope/actions/workflows/ci.yml)
 
-> 状态：**v0.3.0** —— 后端 + 桌面应用 + 多终端管理 + GPU / 进程深度监控已可用。46 项测试通过，`clippy -D warnings` 零告警。
+> 状态：**v0.3.1** —— 后端 + 桌面应用 + 多终端管理 + GPU / 进程深度监控 + 多窗口已可用。46 项测试通过，`clippy -D warnings` 零告警。
 
 ---
 
@@ -14,7 +14,7 @@
 - **四个视图**：总览（CPU/内存曲线、分核负载、Top 进程、磁盘/网络/系统信息）、进程（全量表格 + 行内详情）、终端（多会话 + xterm.js）、设置（开机自启 / 本地 API / 安全护栏）。
 - **常驻托盘**：关闭主窗口只隐藏到托盘，采样与 API 不中断；托盘左键显示窗口，右键菜单可退出。
 - **开机自启**：设置页一键开关，写入当前用户 `HKCU\...\Run`，登录后以 `--minimized` 静默启动到托盘；CLI 也提供 `termscope-cli autostart`。
-- **单实例**：重复启动只聚焦已有窗口。
+- **单后端多窗口**：采样、终端与本地 API 始终在一个后端进程里；再次启动 exe、托盘「新建窗口」或侧栏「新建窗口」会打开共享同一后端的新窗口（像浏览器的多个窗口），可并排/多屏查看不同视图，不会出现端口或配置冲突。关闭主窗口隐藏到托盘，额外窗口正常关闭。
 - **实时推送**：采样线程经 WebSocket 每秒推送完整快照，UI 无需轮询进程列表。
 - **内嵌本地 API 后端**：桌面端内嵌与 `termscope-cli serve` 完全相同的 axum API，Web UI 与 Agent 共享同一批会话和同一份采样数据。
 
