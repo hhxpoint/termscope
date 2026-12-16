@@ -3,6 +3,7 @@
 //! Every `unsafe` block here documents its invariant. Nothing outside this
 //! module touches raw handles or Win32 calls.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::size_of;
 
@@ -10,13 +11,19 @@ use thiserror::Error;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::ProcessStatus::{
     EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, IsProcessCritical, OpenProcess,
-    OpenProcessToken, TerminateProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_INFORMATION,
+    GetCurrentProcess, GetCurrentProcessId, GetPriorityClass, GetProcessHandleCount,
+    GetProcessTimes, IsProcessCritical, OpenProcess, OpenProcessToken, TerminateProcess,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS,
+    IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE, PROCESS_VM_READ,
+    REALTIME_PRIORITY_CLASS,
 };
 
 /// Converts a Windows FILETIME timestamp (100ns ticks since 1601-01-01) into
@@ -120,6 +127,81 @@ fn working_set_size(handle: HANDLE) -> Result<u64, SysError> {
         source: err,
     })?;
     Ok(counters.WorkingSetSize as u64)
+}
+
+/// Per-process scheduler/thread/handle details gathered in one Toolhelp pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProcessExtras {
+    pub thread_count: Option<u32>,
+    pub handle_count: Option<u32>,
+    pub priority: Option<String>,
+}
+
+/// Enumerates thread counts for every process from a single Toolhelp snapshot
+/// and fills in handle counts / priority classes for processes we can open.
+/// Processes that deny access keep `None` instead of failing the sample.
+pub fn process_extras() -> HashMap<u32, ProcessExtras> {
+    let mut extras = HashMap::new();
+    // SAFETY: CreateToolhelp32Snapshot has no pointer preconditions; on success it returns
+    // an owned snapshot handle that OwnedHandle closes on drop.
+    let snapshot = match unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) } {
+        Ok(handle) => OwnedHandle(handle),
+        Err(_) => return extras,
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `snapshot.0` is a valid snapshot handle and `entry.dwSize` is initialized.
+    let mut has_entry = unsafe { Process32FirstW(snapshot.0, &mut entry) }.is_ok();
+    while has_entry {
+        let pid = entry.th32ProcessID;
+        let thread_count = Some(entry.cntThreads);
+        let (handle_count, priority) = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
+            Ok(handle) => {
+                let mut count = 0u32;
+                // SAFETY: `handle.0` is a valid process handle and `count` is a live local.
+                let handle_count = unsafe { GetProcessHandleCount(handle.0, &mut count) }
+                    .ok()
+                    .map(|()| count);
+                // SAFETY: `handle.0` is a valid process handle; GetPriorityClass returns 0 on failure.
+                let class = unsafe { GetPriorityClass(handle.0) };
+                let priority = (class != 0).then(|| priority_name(class));
+                (handle_count, priority)
+            }
+            Err(_) => (None, None),
+        };
+        extras.insert(
+            pid,
+            ProcessExtras {
+                thread_count,
+                handle_count,
+                priority,
+            },
+        );
+        // SAFETY: `snapshot.0` is still valid and `entry` is a live local struct.
+        has_entry = unsafe { Process32NextW(snapshot.0, &mut entry) }.is_ok();
+    }
+    extras
+}
+
+fn priority_name(class: u32) -> String {
+    let name = if class == IDLE_PRIORITY_CLASS.0 {
+        "Idle"
+    } else if class == BELOW_NORMAL_PRIORITY_CLASS.0 {
+        "Below normal"
+    } else if class == NORMAL_PRIORITY_CLASS.0 {
+        "Normal"
+    } else if class == ABOVE_NORMAL_PRIORITY_CLASS.0 {
+        "Above normal"
+    } else if class == HIGH_PRIORITY_CLASS.0 {
+        "High"
+    } else if class == REALTIME_PRIORITY_CLASS.0 {
+        "Realtime"
+    } else {
+        "Unknown"
+    };
+    name.to_string()
 }
 
 /// PID of the calling process.
@@ -264,8 +346,37 @@ mod tests {
         assert!(!me.name.is_empty());
         assert!(me.memory_bytes > 0);
         assert!(me.start_time_secs > 1_500_000_000);
+        assert!(
+            me.thread_count.unwrap_or(0) >= 1,
+            "current process should report at least one thread"
+        );
+        assert!(me.priority.is_some(), "priority class should be readable");
+        assert!((0.0..=100.0).contains(&me.gpu_percent));
         // Snapshots are sorted by PID for determinism.
         assert!(snap.processes.windows(2).all(|w| w[0].pid <= w[1].pid));
+    }
+
+    #[test]
+    fn process_extras_cover_current_process() {
+        let extras = process_extras();
+        let mine = extras.get(&current_pid()).expect("self in Toolhelp snapshot");
+        assert!(mine.thread_count.unwrap_or(0) >= 1);
+        assert!(mine.priority.is_some());
+    }
+
+    #[test]
+    fn gpu_inventory_is_well_formed_when_present() {
+        let mut monitor = crate::Monitor::new();
+        let snap = monitor.sample();
+        for gpu in &snap.system.gpus {
+            assert!(!gpu.name.is_empty());
+            assert!(gpu.luid.starts_with("luid_0x"));
+            assert!((0.0..=100.0).contains(&gpu.utilization_percent));
+            for engine in &gpu.engines {
+                assert!(!engine.name.is_empty());
+                assert!((0.0..=100.0).contains(&engine.utilization_percent));
+            }
+        }
     }
 
     #[test]

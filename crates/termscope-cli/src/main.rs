@@ -272,7 +272,7 @@ fn percent_of(part: u64, whole: u64) -> f64 {
 }
 
 fn print_process_table(processes: &[ProcessInfo]) {
-    println!("    PID    PPID   CPU%   MEM(MiB)  STATUS     NAME");
+    println!("    PID    PPID   CPU%   MEM(MiB)   GPU%  STATUS     NAME");
     for p in processes {
         let ppid = p
             .parent_pid
@@ -280,11 +280,12 @@ fn print_process_table(processes: &[ProcessInfo]) {
             .unwrap_or_else(|| "-".to_string());
         let mem_mib = p.memory_bytes as f64 / (1024.0 * 1024.0);
         println!(
-            "{:>7} {:>7} {:>6.1} {:>10.1}  {:<10} {}",
+            "{:>7} {:>7} {:>6.1} {:>10.1} {:>6.1}  {:<10} {}",
             p.pid,
             ppid,
             p.cpu_percent,
             mem_mib,
+            p.gpu_percent,
             truncate(&p.status, 10),
             truncate(&p.name, 44)
         );
@@ -351,6 +352,30 @@ fn run_sys(args: SysArgs) -> Result<()> {
     );
     println!("Uptime    : {}", human_uptime(s.uptime_secs));
     println!("Processes : {}", s.process_count);
+    if !s.gpus.is_empty() {
+        println!("
+GPUs:");
+        for gpu in &s.gpus {
+            println!(
+                "  [{}] {} ({}) - {:.1}%  VRAM {} used / {} total  shared {} used",
+                gpu.index,
+                gpu.name,
+                gpu.vendor,
+                gpu.utilization_percent,
+                human_bytes(gpu.dedicated_used_bytes),
+                human_bytes(gpu.dedicated_video_memory_bytes),
+                human_bytes(gpu.shared_used_bytes)
+            );
+            if !gpu.engines.is_empty() {
+                let engines: Vec<String> = gpu
+                    .engines
+                    .iter()
+                    .map(|engine| format!("{} {:.0}%", engine.name, engine.utilization_percent))
+                    .collect();
+                println!("       engines: {}", engines.join("  "));
+            }
+        }
+    }
 
     if !s.disks.is_empty() {
         println!("\nDisks:");

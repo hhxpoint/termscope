@@ -18,6 +18,35 @@ export interface ProcessInfo {
   start_time_secs: number;
   run_time_secs: number;
   disk: DiskUsage;
+  thread_count: number | null;
+  handle_count: number | null;
+  priority: string | null;
+  user: string | null;
+  gpu_percent: number;
+  gpu_dedicated_bytes: number;
+  gpu_shared_bytes: number;
+}
+
+export interface GpuEngineInfo {
+  name: string;
+  utilization_percent: number;
+}
+
+export interface GpuInfo {
+  index: number;
+  name: string;
+  vendor: string;
+  vendor_id: number;
+  device_id: number;
+  luid: string;
+  dedicated_video_memory_bytes: number;
+  shared_system_memory_bytes: number;
+  dedicated_system_memory_bytes: number;
+  utilization_percent: number;
+  dedicated_used_bytes: number;
+  shared_used_bytes: number;
+  total_committed_bytes: number;
+  engines: GpuEngineInfo[];
 }
 
 export interface DiskInfo {
@@ -53,6 +82,7 @@ export interface SystemOverview {
   process_count: number;
   disks: DiskInfo[];
   networks: NetworkInfo[];
+  gpus: GpuInfo[];
 }
 
 export interface Snapshot {

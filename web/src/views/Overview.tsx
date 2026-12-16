@@ -109,6 +109,60 @@ export function Overview({ snapshot, history, terminals, live, onOpenProcesses, 
         </article>
       </section>
 
+      {system.gpus.length > 0 && (
+        <section className="gpu-grid">
+          {system.gpus.map((gpu) => {
+            const vramPct = percentOf(gpu.dedicated_used_bytes, gpu.dedicated_video_memory_bytes);
+            return (
+              <article className="panel gpu-card" key={gpu.luid || gpu.index}>
+                <div className="gpu-head">
+                  <div className="gpu-title">
+                    <span className={`vendor-badge vendor-${gpu.vendor.toLowerCase()}`}>{gpu.vendor}</span>
+                    <span className="gpu-name ellipsis" title={gpu.name}>
+                      {gpu.name}
+                    </span>
+                  </div>
+                  <span className="gpu-util mono">{formatPercent(gpu.utilization_percent)}</span>
+                </div>
+                <div className="gpu-engines">
+                  {gpu.engines.length > 0 ? (
+                    gpu.engines.slice(0, 5).map((engine) => (
+                      <div className="gpu-engine" key={engine.name}>
+                        <span className="engine-label">{engine.name}</span>
+                        <span className="engine-bar">
+                          <span
+                            className={engine.utilization_percent > 80 ? 'hot' : ''}
+                            style={{ width: `${Math.min(100, engine.utilization_percent)}%` }}
+                          />
+                        </span>
+                        <span className="mono engine-val">{formatPercent(engine.utilization_percent, 0)}</span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="gpu-idle muted">引擎空闲</div>
+                  )}
+                </div>
+                <div className="gpu-vram">
+                  <div className="vram-head">
+                    <span>专用显存</span>
+                    <span className="mono">
+                      {formatBytes(gpu.dedicated_used_bytes)} / {formatBytes(gpu.dedicated_video_memory_bytes)}
+                    </span>
+                  </div>
+                  <div className="bar">
+                    <span style={{ width: `${Math.min(100, vramPct)}%` }} className={vramPct > 90 ? 'danger' : ''} />
+                  </div>
+                  <div className="vram-foot muted">
+                    共享 {formatBytes(gpu.shared_used_bytes)} / {formatBytes(gpu.shared_system_memory_bytes)} · 提交{' '}
+                    {formatBytes(gpu.total_committed_bytes)}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </section>
+      )}
+
       <section className="overview-grid">
         <div className="panel cores-panel">
           <div className="panel-head">

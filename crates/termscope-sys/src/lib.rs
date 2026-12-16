@@ -13,11 +13,13 @@ compile_error!("termscope-sys currently targets Windows only");
 
 pub mod autostart;
 
+mod gpu;
 mod monitor;
 mod win;
 
+pub use gpu::{GpuMonitor, GpuSample, ProcessGpuUsage};
 pub use monitor::{quick_process_table, Monitor, ProcessIdentity};
 pub use win::{
-    current_pid, is_critical, is_elevated, terminate_process, trim_working_set, SysError,
-    TrimResult,
+    current_pid, is_critical, is_elevated, process_extras, terminate_process, trim_working_set,
+    ProcessExtras, SysError, TrimResult,
 };

@@ -937,6 +937,13 @@ mod tests {
             start_time_secs: 0,
             run_time_secs: 0,
             disk: Default::default(),
+            thread_count: None,
+            handle_count: None,
+            priority: None,
+            user: None,
+            gpu_percent: 0.0,
+            gpu_dedicated_bytes: 0,
+            gpu_shared_bytes: 0,
         };
         let procs = vec![mk(10, "explorer.exe"), mk(20, "Chrome.exe"), mk(30, "code.exe")];
         assert_eq!(filter_processes(&procs, None).len(), 3);

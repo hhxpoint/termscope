@@ -618,6 +618,152 @@ select.input option {
   margin-top: 2px;
 }
 
+.gpu-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 14px;
+}
+
+.gpu-card {
+  padding: 15px 17px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.gpu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gpu-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vendor-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid;
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+
+.vendor-nvidia {
+  color: #86efac;
+  background: rgba(74, 222, 128, 0.1);
+  border-color: rgba(74, 222, 128, 0.32);
+}
+
+.vendor-intel {
+  color: #93c5fd;
+  background: rgba(96, 165, 250, 0.1);
+  border-color: rgba(96, 165, 250, 0.32);
+}
+
+.vendor-amd {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.1);
+  border-color: rgba(248, 113, 113, 0.32);
+}
+
+.vendor-microsoft,
+.vendor-other {
+  color: var(--text-dim);
+  background: rgba(148, 163, 184, 0.1);
+  border-color: rgba(148, 163, 184, 0.25);
+}
+
+.gpu-name {
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.gpu-util {
+  font-size: 18px;
+  font-weight: 650;
+  color: #eafffb;
+  flex-shrink: 0;
+}
+
+.gpu-engines {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-height: 58px;
+  justify-content: center;
+}
+
+.gpu-engine {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.engine-label {
+  color: var(--text-dim);
+}
+
+.engine-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
+  overflow: hidden;
+}
+
+.engine-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0d9488, #2dd4bf);
+  transition: width 0.35s ease;
+}
+
+.engine-bar span.hot {
+  background: linear-gradient(90deg, #b91c1c, #f87171);
+}
+
+.engine-val {
+  text-align: right;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.gpu-idle {
+  font-size: 11.5px;
+  padding: 4px 0;
+}
+
+.gpu-vram {
+  border-top: 1px solid rgba(148, 163, 184, 0.1);
+  padding-top: 8px;
+}
+
+.vram-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  margin-bottom: 5px;
+}
+
+.vram-foot {
+  font-size: 11px;
+  margin-top: 5px;
+}
+
 .overview-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.42fr) minmax(300px, 0.95fr);
@@ -860,7 +1006,7 @@ select.input option {
 
 .proc-grid {
   display: grid;
-  grid-template-columns: 82px minmax(170px, 1.7fr) minmax(102px, 0.85fr) minmax(118px, 0.9fr) 92px 92px 172px;
+  grid-template-columns: 82px minmax(160px, 1.6fr) minmax(96px, 0.8fr) minmax(110px, 0.85fr) minmax(96px, 0.75fr) 92px 84px 172px;
   gap: 12px;
   align-items: center;
   padding-left: 16px;
@@ -955,6 +1101,10 @@ select.input option {
 
 .metric-bar .mem {
   background: linear-gradient(90deg, #2563eb, #60a5fa);
+}
+
+.metric-bar .gpu {
+  background: linear-gradient(90deg, #7c3aed, #c084fc);
 }
 
 .run-time {
@@ -1552,10 +1702,11 @@ select.input option {
   }
 
   .proc-grid {
-    grid-template-columns: 78px minmax(140px, 1.5fr) 96px 112px 84px 164px;
+    grid-template-columns: 76px minmax(130px, 1.4fr) 90px 104px 92px 162px;
   }
 
-  .proc-grid > :nth-child(5) {
+  .proc-grid > :nth-child(6),
+  .proc-grid > :nth-child(7) {
     display: none;
   }
 

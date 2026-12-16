@@ -11,7 +11,7 @@ repository.workspace = true
 sysinfo = "0.36.1"
 termscope-core = { path = "../termscope-core" }
 thiserror = "2"
-windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_ProcessStatus"] }
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Performance", "Win32_System_Diagnostics_ToolHelp"] }
 winreg = "0.56.0"
 
 [lints]

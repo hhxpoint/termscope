@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hhxpoint/termscope/actions/workflows/ci.yml/badge.svg)](https://github.com/hhxpoint/termscope/actions/workflows/ci.yml)
 
-> 状态：**v0.2.0** —— 后端 + 桌面应用 + 多终端管理已可用。38 项测试通过，`clippy -D warnings` 零告警。
+> 状态：**v0.3.0** —— 后端 + 桌面应用 + 多终端管理 + GPU / 进程深度监控已可用。46 项测试通过，`clippy -D warnings` 零告警。
 
 ---
 
@@ -21,6 +21,8 @@
 ### 进程与系统监控（替代任务管理器的核心场景）
 - 全量进程：PID / 父 PID / 名称 / 可执行路径 / 命令行 / CPU% / 工作集与虚拟内存 / 状态 / 启动时间 / 运行时长 / 磁盘 IO 累计与增量。
 - CPU 口径与任务管理器一致（按逻辑核数归一化到 0–100% 整机占比）。
+- **GPU 监控（厂商无关，DXGI + PDH）**：硬件适配器清单（型号、厂商、专用/共享显存总量）、整卡利用率（最忙引擎，与任务管理器口径一致）、引擎细分（3D / Copy / Video Decode / Video Encode / Video Processing / Legacy Overlay）、显存占用（适配器 + 每进程）。自动过滤 WARP 软件适配器和虚拟显示驱动产生的重复适配器；无 GPU / 无计数器环境（VM、远程桌面、旧系统）自动降级为空列表。
+- **进程细节**：所属用户、线程数、句柄数、调度优先级（Idle … Realtime）、GPU 使用率与专用/共享显存，配合原有的命令行、可执行路径、运行时与磁盘 IO。
 - 支持 **结束进程**、**结束进程树**（由深到浅，先子后父）、**裁剪工作集**（`EmptyWorkingSet`）。
 - 安全护栏：19 个关键系统进程硬保护、`IsProcessCritical` 二次校验、PID+创建时间同句柄校验防 PID 复用误杀、禁止结束 PID 0/4 与自身。
 
@@ -40,7 +42,7 @@
 ```
 crates/
 ├─ termscope-core      平台无关：快照模型、进程树/排序、历史环形缓冲、安全策略（纯逻辑测试）
-├─ termscope-sys       Windows 层：sysinfo 采样器；薄 Win32 封装（关键进程/终止/裁剪/提权）；开机自启注册表
+├─ termscope-sys       Windows 层：sysinfo 采样器；DXGI + PDH GPU 监控；薄 Win32 封装（关键进程/终止/裁剪/提权/线程句柄优先级）；开机自启注册表
 ├─ termscope-terminal  ConPTY 会话管理：会话注册表、输出环形缓冲、事件广播、进程树回收
 ├─ termscope-daemon    采样线程 + tokio watch 广播 + axum REST/WS API + CORS（桌面与 CLI 共用）
 └─ termscope-cli       二进制 `termscope-cli`：ps / sys / top / kill / trim / serve / autostart
@@ -157,13 +159,13 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 ## 测试与验证
 
 ```sh
-cargo test --workspace                                  # 38 项测试
+cargo test --workspace                                  # 46 项测试
 cargo clippy --workspace --all-targets -- -D warnings   # 0 告警
 ```
 
-覆盖内容：核心模型/策略/环形缓冲（14）、系统层真实进程枚举、忙进程 CPU 可见性、PID 身份校验终止、工作集裁剪、开机自启命令构造（10）、ConPTY 真实会话：命令输出、一次性进程退出码、关闭时进程树回收、输出缓冲游标与 DSR 跨块计数（10）、守护采样线程与鉴权/过滤逻辑（4）。
+覆盖内容：核心模型/策略/环形缓冲（14）；系统层真实进程枚举、忙进程 CPU 可见性、PID 身份校验终止、工作集裁剪、开机自启命令构造，以及 GPU 计数器实例解析、LUID 规范化、进程附加信息（线程/句柄/优先级）与实机 GPU 采样一致性（18）；ConPTY 真实会话：命令输出、一次性进程退出码、关闭时进程树回收、输出缓冲游标与 DSR 跨块计数（10）；守护采样线程与鉴权/过滤逻辑（4）。
 
-已实机验证：桌面应用启动并生成配置、内嵌 API 可访问、四个视图在真实数据下渲染（总览/进程/终端/设置）、终端会话在 UI 与 API 间共享（`headless:false` 的 xterm.js 交互、输出回放、退出码）、HTTP/WS 全流程、reg 表自启项写入/读取/移除。
+已实机验证：桌面应用启动并生成配置、内嵌 API 可访问、四个视图在真实数据下渲染（总览/进程/终端/设置）、终端会话在 UI 与 API 间共享（`headless:false` 的 xterm.js 交互、输出回放、退出码）、HTTP/WS 全流程、reg 表自启项写入/读取/移除；GPU 监控在 Intel Iris Xe + NVIDIA RTX 4060 Laptop 双卡机器上实测（适配器过滤为 2 个硬件 GPU、引擎利用率、显存占用、每进程 GPU 归属、进程用户/线程/句柄/优先级覆盖）。
 
 ## 与同机另一个 Rust 工作区的配合
 
@@ -175,8 +177,19 @@ cargo clippy --workspace --all-targets -- -D warnings   # 0 告警
 ## Roadmap
 
 - **v0.2 已完成**：桌面外壳（Tauri 2、托盘、开机自启、单实例）、看板 UI、ConPTY 终端管理、终端 API、CI 工作流。
-- **v0.3**：Agent 体验（`wait-for-command` / OSC 133 命令状态推断、更清洁的纯文本输出）、提权 helper、ETW 进程启停事件、每进程网络/GPU、Efficiency Mode（EcoQoS）、会话标题/工作目录跟随、配置 UI。
-- **v0.4**：历史持久化与告警、插件/主题、安装包签名分发。
+- **v0.3 已完成**：GPU 监控（DXGI + PDH，双卡/混合显卡、引擎细分、显存与每进程 GPU）、进程细节（用户/线程/句柄/优先级）、看板 GPU 卡片与进程 GPU 列、CLI GPU 输出。
+- **v0.4**：Agent 体验（`wait-for-command` / OSC 133 命令状态推断、更清洁的纯文本输出）、提权 helper、ETW 进程启停事件、每进程网络、Efficiency Mode（EcoQoS）、温度/功耗传感器（可选的厂商 SDK/驱动层）、历史持久化与告警、安装包签名分发。
+
+
+## 调研与参考
+
+实现 GPU 与进程深度监控前调研的开源项目与文档：
+
+- **[System Informer](https://github.com/winsiderss/systeminformer)**（原 Process Hacker）：`plugins/ExtendedTools/counters.c` 使用相同的 PDH 计数器（`\GPU Engine(*)\Utilization Percentage`、`\GPU Process Memory(*)\Dedicated/Shared Usage`、`\GPU Adapter Memory(*)\Dedicated/Shared Usage`）并解析 `pid_..._luid_0x..._0x..._phys_..._eng_..._engtype_...` 实例名；TermScope 借鉴了其计数器选择与容错思路。
+- **[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)**：通过 NVAPI / ADL / Intel 接口与内核驱动读取温度、功耗、风扇；这类数据需要厂商 SDK 或驱动，TermScope 默认层保持厂商无关，后续可作为可选增强。
+- **Microsoft Learn**：[Using the PDH Functions to Consume Counter Data](https://learn.microsoft.com/windows/win32/perfctrs/using-the-pdh-functions-to-consume-counter-data)、[IDXGIFactory1::EnumAdapters1](https://learn.microsoft.com/windows/win32/api/dxgi/nf-dxgi-idxgifactory1-enumadapters1)、[DXGI_ADAPTER_DESC1](https://learn.microsoft.com/windows/win32/api/dxgi/ns-dxgi-dxgi_adapter_desc1)。
+- **[Steam 支持：了解游戏中的叠加界面性能监视器](https://help.steampowered.com/zh-cn/faqs/view/3462-CD4C-36BD-5767)**：说明任务管理器口径——整卡 GPU 利用率取最忙引擎，显存 = 专用 + 共享。
+- **[NeoHtop](https://mygit.top/repository/881053158)** 等多平台监控器的 GPU 适配器选择 / 共享显存口径参考。
 
 ## License
 

@@ -4,6 +4,19 @@ All notable changes to TermScope are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-16
+
+### Added
+- **GPU monitoring (vendor-neutral, DXGI + PDH)**: hardware adapters with name, vendor, dedicated/shared memory totals and live utilization from `\GPU Engine(*)\Utilization Percentage`; per-engine breakdown (3D / Copy / Video Decode / Video Encode / Video Processing / Legacy Overlay); dedicated/shared memory usage from `GPU Adapter Memory` and `GPU Process Memory`; graceful fallback when counters are unavailable (VM, remote session, older Windows) and filtering of software (WARP) / indirect-display adapters.
+- **Per-process GPU metrics**: `gpu_percent` (sum of engine utilization, capped at 100), `gpu_dedicated_bytes`, `gpu_shared_bytes`.
+- **Richer process details**: owning `user`, `thread_count` (single Toolhelp snapshot), `handle_count` and scheduler `priority` class (`Idle` … `Realtime`), alongside existing command line, executable path, runtime and disk I/O.
+- **Dashboard GPU cards**: per-adapter utilization, engine bars and VRAM usage; **GPU column and GPU sort** in the process table; expanded process details now show user, threads/handles, priority and GPU memory.
+- **CLI**: `sys` prints a GPU section; `ps` table includes a GPU% column; JSON output automatically carries the new fields.
+- Snapshot schema version bumped to **2**.
+
+### Notes
+- Research references for the implementation: System Informer (`plugins/ExtendedTools/counters.c`, PDH GPU counters), LibreHardwareMonitor (hardware sensors), Microsoft PDH / DXGI docs, and Steam overlay's documented Task-Manager-aligned GPU utilization semantics (busiest engine for overall GPU load).
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
@@ -34,5 +47,6 @@ All notable changes to TermScope are documented here. The format follows
 - Rust workspace foundations: `termscope-core` (snapshot model, process tree/sort, history ring, safety policy), `termscope-sys` (sysinfo monitor, Win32 wrappers for critical-process check, PID-checked termination, working-set trimming, elevation check), `termscope-daemon` (sampler thread, HTTP/WS API), and `termscope-cli` (`ps`, `sys`, `top`, `kill`, `trim`, `serve`).
 - Local loopback HTTP + WebSocket API with bearer-token auth, constant-time token comparison, protected-process list + `IsProcessCritical` guard, and history ring endpoint.
 
+[0.3.0]: https://github.com/hhxpoint/termscope/releases/tag/v0.3.0
 [0.2.0]: https://github.com/hhxpoint/termscope/releases/tag/v0.2.0
 [0.1.0]: https://github.com/hhxpoint/termscope/releases/tag/v0.1.0

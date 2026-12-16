@@ -3,13 +3,17 @@
 //! `Monitor` owns the sysinfo handles so repeated [`Monitor::sample`] calls
 //! compute CPU percentages from the delta between consecutive refreshes.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
+use sysinfo::{
+    Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind, Users,
+};
 use termscope_core::{
     DiskInfo, DiskUsage, NetworkInfo, ProcessInfo, Snapshot, SystemOverview,
     SNAPSHOT_SCHEMA_VERSION,
 };
+
+use crate::gpu::GpuMonitor;
 
 /// sysinfo needs two refreshes separated by a short interval before CPU
 /// numbers are meaningful. Its Windows backend only primes the previous
@@ -22,10 +26,16 @@ pub struct Monitor {
     sys: System,
     disks: Disks,
     networks: Networks,
+    gpu: GpuMonitor,
+    users: Users,
+    last_users_refresh: Instant,
     hostname: Option<String>,
     os_version: Option<String>,
     seq: u64,
 }
+
+/// How often the OS account list (SID -> user name) is refreshed.
+const USERS_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Minimal process identity row for fast tree operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,10 +89,19 @@ impl Monitor {
         let disks = Disks::new_with_refreshed_list();
         let networks = Networks::new_with_refreshed_list();
 
+        // GPU inventory (DXGI) and rate-counter warm-up (PDH) happen once here;
+        // the first `sample()` then has a valid baseline to diff against.
+        let mut gpu = GpuMonitor::new();
+        gpu.warmup();
+        let users = Users::new_with_refreshed_list();
+
         Self {
             sys,
             disks,
             networks,
+            gpu,
+            users,
+            last_users_refresh: Instant::now(),
             hostname: System::host_name(),
             os_version: System::long_os_version().or_else(System::os_version),
             seq: 0,
@@ -93,31 +112,50 @@ impl Monitor {
     pub fn sample(&mut self) -> Snapshot {
         self.sys.refresh_memory();
         self.sys.refresh_cpu_usage();
-        self.sys.refresh_processes(ProcessesToUpdate::All, true);
+        self.sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .with_memory()
+                .with_cpu()
+                .with_disk_usage()
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_user(UpdateKind::OnlyIfNotSet),
+        );
         self.disks.refresh(true);
         self.networks.refresh(true);
-
+        if self.last_users_refresh.elapsed() >= USERS_REFRESH_INTERVAL {
+            self.users.refresh();
+            self.last_users_refresh = Instant::now();
+        }
         self.seq += 1;
         let taken_at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
 
+        let extras = crate::win::process_extras();
+        let gpu_sample = self.gpu.sample();
+
         let cpu_count = self.sys.cpus().len();
         // sysinfo reports per-process CPU relative to a single core (100% ==
         // one saturated core). Dividing by the core count gives the 0..=100
         // share-of-machine figure Task Manager shows.
         let core_divisor = cpu_count.max(1) as f32;
+        let sys = &self.sys;
+        let users = &self.users;
 
-        let mut processes: Vec<ProcessInfo> = self
-            .sys
+        let mut processes: Vec<ProcessInfo> = sys
             .processes()
             .iter()
             .map(|(pid, p)| {
+                let pid_u32 = pid.as_u32();
+                let extra = extras.get(&pid_u32);
+                let gpu = gpu_sample.processes.get(&pid_u32).copied().unwrap_or_default();
                 let disk = p.disk_usage();
                 let cmd = p.cmd();
                 ProcessInfo {
-                    pid: pid.as_u32(),
+                    pid: pid_u32,
                     parent_pid: p.parent().map(|parent| parent.as_u32()),
                     name: p.name().to_string_lossy().into_owned(),
                     exe: p.exe().map(|path| path.to_string_lossy().into_owned()),
@@ -143,6 +181,16 @@ impl Monitor {
                         total_read_bytes: disk.total_read_bytes,
                         total_written_bytes: disk.total_written_bytes,
                     },
+                    thread_count: extra.and_then(|value| value.thread_count),
+                    handle_count: extra.and_then(|value| value.handle_count),
+                    priority: extra.and_then(|value| value.priority.clone()),
+                    user: p
+                        .user_id()
+                        .and_then(|uid| users.get_user_by_id(uid))
+                        .map(|user| user.name().to_string()),
+                    gpu_percent: gpu.percent,
+                    gpu_dedicated_bytes: gpu.dedicated_bytes,
+                    gpu_shared_bytes: gpu.shared_bytes,
                 }
             })
             .collect();
@@ -192,6 +240,7 @@ impl Monitor {
             process_count,
             disks,
             networks,
+            gpus: gpu_sample.adapters,
         };
 
         Snapshot {

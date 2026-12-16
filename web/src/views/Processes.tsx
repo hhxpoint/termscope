@@ -13,7 +13,7 @@ import {
 } from '../format';
 import { IconSearch } from '../components/Icons';
 
-type SortKey = 'cpu' | 'mem' | 'pid' | 'name';
+type SortKey = 'cpu' | 'mem' | 'gpu' | 'pid' | 'name';
 
 interface ProcessesProps {
   snapshot: Snapshot | null;
@@ -25,6 +25,7 @@ interface ProcessesProps {
 const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: 'cpu', label: 'CPU' },
   { key: 'mem', label: '内存' },
+  { key: 'gpu', label: 'GPU' },
   { key: 'pid', label: 'PID' },
   { key: 'name', label: '名称' },
 ];
@@ -61,6 +62,12 @@ export function Processes({ snapshot, jump, pushToast, confirm }: ProcessesProps
           return b.cpu_percent - a.cpu_percent || a.pid - b.pid;
         case 'mem':
           return b.memory_bytes - a.memory_bytes || a.pid - b.pid;
+        case 'gpu':
+          return (
+            b.gpu_percent - a.gpu_percent ||
+            b.gpu_dedicated_bytes - a.gpu_dedicated_bytes ||
+            a.pid - b.pid
+          );
         case 'pid':
           return a.pid - b.pid;
         case 'name':
@@ -72,6 +79,10 @@ export function Processes({ snapshot, jump, pushToast, confirm }: ProcessesProps
 
   const maxCpu = useMemo(() => list.reduce((max, process) => Math.max(max, process.cpu_percent), 0.1), [list]);
   const maxMem = useMemo(() => list.reduce((max, process) => Math.max(max, process.memory_bytes), 1), [list]);
+  const maxGpu = useMemo(
+    () => list.reduce((max, process) => Math.max(max, process.gpu_percent), 0.1),
+    [list],
+  );
 
   const requestKill = (process: ProcessInfo, tree: boolean) => {
     confirm({
@@ -170,7 +181,7 @@ export function Processes({ snapshot, jump, pushToast, confirm }: ProcessesProps
       </header>
 
       <div className="proc-summary muted">
-        显示 {list.length} / {processes.length} 个进程 · 点击任意行展开命令行与 I/O 详情 · 受保护的系统关键进程会被后端拒绝结束并说明原因
+        显示 {list.length} / {processes.length} 个进程 · 点击任意行展开命令行、用户、线程/句柄与 I/O 详情 · 受保护的系统关键进程会被后端拒绝结束并说明原因
       </div>
 
       <div className="panel proc-panel">
@@ -179,6 +190,7 @@ export function Processes({ snapshot, jump, pushToast, confirm }: ProcessesProps
           <span>名称 / 路径</span>
           <span>CPU</span>
           <span>内存</span>
+          <span>GPU</span>
           <span>状态</span>
           <span>运行时长</span>
           <span className="actions-head">操作</span>
@@ -216,6 +228,17 @@ export function Processes({ snapshot, jump, pushToast, confirm }: ProcessesProps
                       <span
                         className="mem"
                         style={{ width: `${Math.min(100, (process.memory_bytes / maxMem) * 100)}%` }}
+                      />
+                    </span>
+                  </span>
+                  <span className="metric-cell">
+                    <span className="metric-value mono">
+                      {process.gpu_percent > 0 ? formatPercent(process.gpu_percent) : '—'}
+                    </span>
+                    <span className="metric-bar">
+                      <span
+                        className="gpu"
+                        style={{ width: `${Math.min(100, (process.gpu_percent / maxGpu) * 100)}%` }}
                       />
                     </span>
                   </span>
@@ -274,6 +297,38 @@ export function Processes({ snapshot, jump, pushToast, confirm }: ProcessesProps
                         <span className="detail-label">最近采样 I/O</span>
                         <span className="mono detail-value">
                           读 {formatBytes(process.disk.read_bytes)} / 写 {formatBytes(process.disk.written_bytes)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="detail-label">所属用户</span>
+                        <span className="detail-value">{process.user ?? '—'}</span>
+                      </div>
+                      <div>
+                        <span className="detail-label">线程 / 句柄</span>
+                        <span className="mono detail-value">
+                          {process.thread_count ?? '—'} 线程 / {process.handle_count ?? '—'} 句柄
+                        </span>
+                      </div>
+                      <div>
+                        <span className="detail-label">优先级</span>
+                        <span className="detail-value">{process.priority ?? '—'}</span>
+                      </div>
+                      <div>
+                        <span className="detail-label">GPU 使用率</span>
+                        <span className="mono detail-value">
+                          {process.gpu_percent > 0 ? formatPercent(process.gpu_percent) : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="detail-label">GPU 专用显存</span>
+                        <span className="mono detail-value">
+                          {process.gpu_dedicated_bytes > 0 ? formatBytes(process.gpu_dedicated_bytes) : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="detail-label">GPU 共享显存</span>
+                        <span className="mono detail-value">
+                          {process.gpu_shared_bytes > 0 ? formatBytes(process.gpu_shared_bytes) : '—'}
                         </span>
                       </div>
                     </div>

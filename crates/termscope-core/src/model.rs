@@ -3,7 +3,44 @@
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the JSON shape of [`Snapshot`] changes incompatibly.
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
+
+/// Per-engine GPU utilization inside one adapter (e.g. `3D`, `Copy`,
+/// `Video Decode`). `utilization_percent` is the share of time the engine
+/// was busy during the sampling window (`0.0..=100.0`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuEngineInfo {
+    pub name: String,
+    pub utilization_percent: f32,
+}
+
+/// One GPU adapter with live utilization and memory counters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuInfo {
+    /// Zero-based DXGI enumeration index among hardware adapters.
+    pub index: u32,
+    pub name: String,
+    /// Normalised vendor label: `NVIDIA`, `AMD`, `Intel`, `Microsoft` or `Other`.
+    pub vendor: String,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    /// Canonical adapter LUID key, e.g. `luid_0x00000000_0x00014E99`.
+    pub luid: String,
+    /// Total dedicated video memory reported by DXGI (64-bit safe).
+    pub dedicated_video_memory_bytes: u64,
+    /// System memory the adapter may borrow (shared GPU memory).
+    pub shared_system_memory_bytes: u64,
+    pub dedicated_system_memory_bytes: u64,
+    /// Overall GPU utilization: the busiest engine (Task Manager semantics).
+    pub utilization_percent: f32,
+    /// Dedicated memory currently in use (`GPU Adapter Memory` counter).
+    pub dedicated_used_bytes: u64,
+    /// Shared memory currently in use.
+    pub shared_used_bytes: u64,
+    pub total_committed_bytes: u64,
+    /// Per-engine breakdown (busiest first).
+    pub engines: Vec<GpuEngineInfo>,
+}
 
 /// A single process as observed at one sampling instant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,6 +68,21 @@ pub struct ProcessInfo {
     pub start_time_secs: u64,
     pub run_time_secs: u64,
     pub disk: DiskUsage,
+    /// Number of threads in the process (`Toolhelp` snapshot), when readable.
+    pub thread_count: Option<u32>,
+    /// Open kernel handles (`GetProcessHandleCount`); `None` when access is denied.
+    pub handle_count: Option<u32>,
+    /// Scheduler priority class, e.g. `Normal`, `High`, `Below normal`.
+    pub priority: Option<String>,
+    /// Owning user name when it could be resolved from the process token.
+    pub user: Option<String>,
+    /// GPU utilization for this process: sum of engine utilization percentages,
+    /// capped at 100. `0.0` when the process is not using the GPU.
+    pub gpu_percent: f32,
+    /// Dedicated GPU memory in use by this process.
+    pub gpu_dedicated_bytes: u64,
+    /// Shared GPU memory in use by this process.
+    pub gpu_shared_bytes: u64,
 }
 
 /// Per-process disk I/O. `read_bytes`/`written_bytes` are deltas since the
@@ -83,6 +135,10 @@ pub struct SystemOverview {
     pub process_count: usize,
     pub disks: Vec<DiskInfo>,
     pub networks: Vec<NetworkInfo>,
+    /// Hardware GPU adapters with live utilization/memory. Empty when no GPU
+    /// or when GPU counters are unavailable (VMs, remote sessions, older
+    /// Windows builds); consumers must treat emptiness as "not available".
+    pub gpus: Vec<GpuInfo>,
 }
 
 /// One complete observation of the machine.
@@ -215,6 +271,13 @@ mod tests {
             start_time_secs: 0,
             run_time_secs: 0,
             disk: DiskUsage::default(),
+            thread_count: None,
+            handle_count: None,
+            priority: None,
+            user: None,
+            gpu_percent: 0.0,
+            gpu_dedicated_bytes: 0,
+            gpu_shared_bytes: 0,
         }
     }
 
