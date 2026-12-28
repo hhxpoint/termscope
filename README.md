@@ -1,17 +1,21 @@
 # TermScope
 
-**Windows 上的终端与进程驾驶舱** —— 一个用 Rust + Tauri 2 编写的桌面应用：在一个暗色实时看板里同时管理 **ConPTY 终端会话**、**系统性能与全部进程**，并提供面向 CLI / AI Agent 的本地 HTTP + WebSocket API。
+**Windows 上的多终端资源协同管理系统** —— 一个用 Rust + Tauri 2 + ConPTY 编写的本地优先驾驶舱：在暖铜 / 暖纸双主题界面里统一管理 **1/2/4 分屏终端与协同工作区**、**外部终端双向镜像**、**GPU / 进程深度治理**与**持续阈值告警**，并提供面向 CLI / AI Agent 的本地 HTTP + WebSocket API。
 
 [![CI](https://github.com/hhxpoint/termscope/actions/workflows/ci.yml/badge.svg)](https://github.com/hhxpoint/termscope/actions/workflows/ci.yml)
 
-> 状态：**v0.3.1** —— 后端 + 桌面应用 + 多终端管理 + GPU / 进程深度监控 + 多窗口已可用。46 项测试通过，`clippy -D warnings` 零告警。
+> 状态：**v0.5.0** —— 暖铜/暖纸双主题、资源洞察与告警、协同工作区、1/2/4 分屏、片段库与广播、外部终端双向镜像、单后端多窗口全部可用。55 项测试通过，`clippy --workspace --all-targets -- -D warnings` 零告警。
+
+作品介绍与界面实拍：[hhxpoint.github.io/work/termscope](https://hhxpoint.github.io/work/termscope/)
 
 ---
 
 ## 功能特性
 
 ### 桌面驾驶舱（Tauri 2 + React）
-- **四个视图**：总览（CPU/内存曲线、分核负载、Top 进程、磁盘/网络/系统信息）、进程（全量表格 + 行内详情）、终端（多会话 + xterm.js）、设置（开机自启 / 本地 API / 安全护栏）。
+- **五个视图**：总览（压力态势带、CPU/内存曲线、双卡 GPU、分核负载、Top 进程、磁盘/网络）、资源洞察（P50/P95 分位、多维时间序列、核心离散度、持续阈值告警、进程生灭、CSV 导出）、进程（列表/进程树、快捷筛选、CSV 导出、安全处置）、多终端协同（1/2/4 分屏、工作区、外部镜像、片段与广播）、设置（主题/字号、开机自启、本地 API、安全护栏）。
+- **暖铜 Ember / 暖纸 Paper 双主题**：顶栏一键切换、跨窗口实时同步，终端 xterm.js 配色与全局联动；终端字号 12–15px 实时可调。
+- **全局指令台与效率工具**：`Ctrl+K` 检索页面、会话、工作区、主题与进程（支持名称/PID）；顶栏快速新建会话、多开窗口。
 - **常驻托盘**：关闭主窗口只隐藏到托盘，采样与 API 不中断；托盘左键显示窗口，右键菜单可退出。
 - **开机自启**：设置页一键开关，写入当前用户 `HKCU\...\Run`，登录后以 `--minimized` 静默启动到托盘；CLI 也提供 `termscope-cli autostart`。
 - **单后端多窗口**：采样、终端与本地 API 始终在一个后端进程里；再次启动 exe、托盘「新建窗口」或侧栏「新建窗口」会打开共享同一后端的新窗口（像浏览器的多个窗口），可并排/多屏查看不同视图，不会出现端口或配置冲突。关闭主窗口隐藏到托盘，额外窗口正常关闭。
@@ -26,7 +30,16 @@
 - 支持 **结束进程**、**结束进程树**（由深到浅，先子后父）、**裁剪工作集**（`EmptyWorkingSet`）。
 - 安全护栏：19 个关键系统进程硬保护、`IsProcessCritical` 二次校验、PID+创建时间同句柄校验防 PID 复用误杀、禁止结束 PID 0/4 与自身。
 
-### 多终端管理（ConPTY）
+### 外部终端实时发现与镜像（跨窗口双向同步）
+- **发现**：`GET /api/terminals` 的 `external` 列表来自实时进程快照，自动识别 TermScope 之外任意位置打开的交互式 shell（Windows Terminal 标签页、传统控制台窗口、IDE 终端、Win+R 等）；过滤 `cmd /c`、`powershell -Command` 之类的非交互一次性调用，排除 TermScope 已托管/已接管的会话及其子进程，`OpenConsole.exe`/`conhost.exe` 这类宿主会解析为真正的终端应用。
+- **接入与双向同步**：点击 UI 的「接入」或调用 `POST /api/terminals/attach {pid}`，后端启动隐藏的 `--console-bridge <pid>` 桥接进程（与主程序同一个 exe），通过 `AttachConsole` + `CONOUT$`/`CONIN$` 读取目标控制台的实时屏幕缓冲，并以 ANSI 帧镜像到 xterm.js；在 TermScope 里的输入会转换成 Win32 键盘事件写回该控制台——**在真实终端里打字 TermScope 实时看到，在 TermScope 里打字真实终端立即执行**。
+- **安全边界**：关闭镜像只断开桥接，**绝不结束**外部终端或其中进程；桥接需同一用户/会话，管理员权限的外部终端会显示接入失败原因；ConPTY 与传统控制台都支持（屏幕镜像不包含外部窗口的滚动历史，全屏 TUI 以当前屏幕刷新呈现）。
+
+### 多终端协同与编排（ConPTY）
+- **协同工作区**：持久化在 `%APPDATA%\TermScope\workspaces.json`（临时文件 + 重命名原子替换），内置全栈开发、Rust 构建矩阵、系统应急诊断三组预设；支持 1–8 路会话的名称、Shell、工作目录、启动命令编辑与校验；启动后批量创建 ConPTY 会话并延迟投递命令。
+- **1/2/4 独立分屏**：单屏、双屏或 2×2 四宫格，每个窗格独立下拉绑定不同会话；从总览或指令台启动工作区会自动按会话数量排入对应分屏。
+- **命令片段与多会话广播**：内置常用运维片段并支持自定义本地保存；广播模式显式勾选目标会话（默认全部运行中会话），通过 `POST /api/terminals/broadcast` 批量发送，返回逐会话成功/失败列表。
+- **资源洞察与持续阈值告警**：CPU/内存/GPU/显存历史曲线（`HistorySample` 含 `gpu_percent`、`gpu_mem_percent`），连续 N 次越限触发 + 60s 冷却；多窗口通过 localStorage 租约选举唯一告警评估者，避免重复事件。
 - 原生 Windows 伪控制台（`portable-pty`），独立 reader / waiter 线程；会话由后端托管，切换视图或关闭窗口不中断 shell。
 - 每会话 512 KiB 字节寻址环形输出缓冲，支持 `since` 游标增量读取与断线重放。
 - 关闭运行中的会话时按进程树回收 shell 及子进程，并遵守同一套安全策略；已退出会话保留退出码与最终输出。
@@ -83,7 +96,7 @@ cd web && npm install && npm run build && cd ..
 cargo build --release -p termscope-app -p termscope-cli
 
 # 3. 运行
-././target/release/TermScope.exe              # 显示主窗口
+./target/release/TermScope.exe               # 显示主窗口
 ./target/release/TermScope.exe --minimized  # 启动后隐藏到托盘
 
 # 可选：为 CLI 设置别名（Windows 上文件名不区分大小写，CLI 可执行文件命名为 termscope-cli.exe）
@@ -123,10 +136,15 @@ termscope-cli autostart disable            # 移除
 | GET | `/api/stream` | 是 | WebSocket，每采样点推送完整 `Snapshot` |
 | POST | `/api/processes/{pid}/kill` | 是 | Body `{"tree": bool}`；返回 killed / failed / skipped |
 | POST | `/api/processes/{pid}/trim` | 是 | 裁剪工作集，返回前后字节与释放量 |
-| GET | `/api/terminals` | 是 | 列出所有终端会话（含已退出） |
+| GET | `/api/terminals` | 是 | 列出所有终端会话（含已退出）与当前可接入的外部终端 `external[]` |
 | POST | `/api/terminals` | 是 | 创建会话：`{shell,args,cwd,title,cols,rows,headless}` 均可选 |
 | GET | `/api/terminals/{id}` | 是 | 会话信息 |
-| DELETE | `/api/terminals/{id}` | 是 | 关闭会话并回收其进程树 |
+| DELETE | `/api/terminals/{id}` | 是 | 关闭会话并回收其进程树（外部镜像会话仅断开桥接，不结束目标） |
+| POST | `/api/terminals/attach` | 是 | Body `{"pid": N}`：接入外部终端并开始镜像同步，返回 `kind:"external"` 会话 |
+| POST | `/api/terminals/broadcast` | 是 | Body `{ "ids": [...], "data": "...\r" }`：`ids` 为空数组表示全部运行中会话；返回 `{ delivered, failed }` |
+| GET / POST | `/api/workspaces` | 是 | 列出全部工作区 / 新建工作区（`{name, description, color, sessions}`，1–8 路会话） |
+| PUT / DELETE | `/api/workspaces/{id}` | 是 | 更新工作区 / 删除工作区（不影响已创建的终端会话） |
+| POST | `/api/workspaces/{id}/launch` | 是 | 批量创建工作区 ConPTY 会话并投递启动命令，返回 `{ created, failed }` |
 | POST | `/api/terminals/{id}/input` | 是 | `{ "data": "dir\r\n" }` 写入原始输入 |
 | POST | `/api/terminals/{id}/resize` | 是 | `{ "cols": 100, "rows": 40 }` |
 | GET | `/api/terminals/{id}/output?since=<offset>&max_bytes=N` | 是 | 增量读取输出：原始字节 base64 + lossy 文本 + `next_offset` |
@@ -159,13 +177,13 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 ## 测试与验证
 
 ```sh
-cargo test --workspace                                  # 46 项测试
+cargo test --workspace                                  # 55 项测试
 cargo clippy --workspace --all-targets -- -D warnings   # 0 告警
 ```
 
-覆盖内容：核心模型/策略/环形缓冲（14）；系统层真实进程枚举、忙进程 CPU 可见性、PID 身份校验终止、工作集裁剪、开机自启命令构造，以及 GPU 计数器实例解析、LUID 规范化、进程附加信息（线程/句柄/优先级）与实机 GPU 采样一致性（18）；ConPTY 真实会话：命令输出、一次性进程退出码、关闭时进程树回收、输出缓冲游标与 DSR 跨块计数（10）；守护采样线程与鉴权/过滤逻辑（4）。
+覆盖内容：核心模型/策略/环形缓冲/外部终端候选过滤（16）；系统层真实进程枚举、忙进程 CPU 可见性、PID 身份校验终止、工作集裁剪、开机自启命令构造、GPU 计数器解析与实机采样、进程附加信息、控制台桥接按键映射与协议（22）；ConPTY 真实会话、输出缓冲、DSR 计数与外部屏幕帧 ANSI 渲染（11）；守护采样线程、工作区 CRUD/原子持久化/输入校验与鉴权/过滤逻辑（6）。
 
-已实机验证：桌面应用启动并生成配置、内嵌 API 可访问、四个视图在真实数据下渲染（总览/进程/终端/设置）、终端会话在 UI 与 API 间共享（`headless:false` 的 xterm.js 交互、输出回放、退出码）、HTTP/WS 全流程、reg 表自启项写入/读取/移除；GPU 监控在 Intel Iris Xe + NVIDIA RTX 4060 Laptop 双卡机器上实测（适配器过滤为 2 个硬件 GPU、引擎利用率、显存占用、每进程 GPU 归属、进程用户/线程/句柄/优先级覆盖）。
+已实机验证：桌面应用启动并生成配置、内嵌 API 可访问、五个视图在真实数据下渲染（总览/资源洞察/进程/终端/设置）、终端会话在 UI 与 API 间共享、HTTP/WS 全流程、reg 表自启项、GPU 双卡实测；外部终端实测：自动发现新开的 `cmd /k` 外部窗口 → 接入后镜像出真实提示符与回显 → 从 TermScope 输入 `echo` 立即在外部控制台执行 → 从外部侧再注入 `echo` 时镜像实时刷新（双向同步）→ 断开后外部终端仍存活且桥接进程退出。
 
 ## 与同机另一个 Rust 工作区的配合
 
@@ -178,7 +196,9 @@ cargo clippy --workspace --all-targets -- -D warnings   # 0 告警
 
 - **v0.2 已完成**：桌面外壳（Tauri 2、托盘、开机自启、单实例）、看板 UI、ConPTY 终端管理、终端 API、CI 工作流。
 - **v0.3 已完成**：GPU 监控（DXGI + PDH，双卡/混合显卡、引擎细分、显存与每进程 GPU）、进程细节（用户/线程/句柄/优先级）、看板 GPU 卡片与进程 GPU 列、CLI GPU 输出。
-- **v0.4**：Agent 体验（`wait-for-command` / OSC 133 命令状态推断、更清洁的纯文本输出）、提权 helper、ETW 进程启停事件、每进程网络、Efficiency Mode（EcoQoS）、温度/功耗传感器（可选的厂商 SDK/驱动层）、历史持久化与告警、安装包签名分发。
+- **v0.4 已完成**：外部终端实时发现（快照驱动）、控制台桥接器（`--console-bridge`）、双向镜像同步、外部终端 UI 列表与接入/断开、进程命令行补全。
+- **v0.5 已完成**：暖铜/暖纸双主题与跨窗同步、资源洞察（GPU 历史、分位数、核心离散度）与持续阈值告警、协同工作区 CRUD 与一键编排、1/2/4 独立分屏、命令片段与多会话广播、Ctrl+K 全局指令台、进程树与 CSV 导出。
+- **v0.6 规划**：Agent 命令完成等待（OSC 133）、提权 helper（管理员外部终端接入）、外部终端滚动历史与 24-bit 色彩属性镜像、每进程网络、ETW 精确进程生灭事件、安装包签名分发。
 
 
 ## 调研与参考
@@ -190,6 +210,7 @@ cargo clippy --workspace --all-targets -- -D warnings   # 0 告警
 - **Microsoft Learn**：[Using the PDH Functions to Consume Counter Data](https://learn.microsoft.com/windows/win32/perfctrs/using-the-pdh-functions-to-consume-counter-data)、[IDXGIFactory1::EnumAdapters1](https://learn.microsoft.com/windows/win32/api/dxgi/nf-dxgi-idxgifactory1-enumadapters1)、[DXGI_ADAPTER_DESC1](https://learn.microsoft.com/windows/win32/api/dxgi/ns-dxgi-dxgi_adapter_desc1)。
 - **[Steam 支持：了解游戏中的叠加界面性能监视器](https://help.steampowered.com/zh-cn/faqs/view/3462-CD4C-36BD-5767)**：说明任务管理器口径——整卡 GPU 利用率取最忙引擎，显存 = 专用 + 共享。
 - **[NeoHtop](https://mygit.top/repository/881053158)** 等多平台监控器的 GPU 适配器选择 / 共享显存口径参考。
+- **外部终端镜像**：[Microsoft Learn：AttachConsole](https://learn.microsoft.com/windows/console/attachconsole)、[ReadConsoleOutputCharacter](https://learn.microsoft.com/windows/console/readconsoleoutputcharacter)、[WriteConsoleInput](https://learn.microsoft.com/windows/console/writeconsoleinput)、[Pseudoconsoles](https://learn.microsoft.com/windows/console/pseudoconsoles)；Windows Terminal 与经典 conhost 都提供可附加的控制台对象，TermScope 借此实现了不依赖注入/驱动的屏幕镜像与按键注入。
 
 ## License
 

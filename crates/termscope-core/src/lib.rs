@@ -9,8 +9,8 @@ pub mod policy;
 
 pub use history::{HistoryRing, HistorySample};
 pub use model::{
-    collect_descendant_pids, collect_descendants, sort_processes, DiskInfo, DiskUsage, GpuEngineInfo,
-    GpuInfo, NetworkInfo, ProcessInfo, ProcessLink, ProcessSort, Snapshot, SystemOverview,
-    SNAPSHOT_SCHEMA_VERSION,
+    collect_descendant_pids, collect_descendants, find_external_shells, sort_processes, DiskInfo,
+    DiskUsage, ExternalTerminal, GpuEngineInfo, GpuInfo, NetworkInfo, ProcessInfo, ProcessLink,
+    ProcessSort, Snapshot, SystemOverview, EXTERNAL_SHELL_NAMES, SNAPSHOT_SCHEMA_VERSION,
 };
 pub use policy::{KillDenyReason, KillDenied, SafetyPolicy, PROTECTED_WINDOWS_PROCESSES};

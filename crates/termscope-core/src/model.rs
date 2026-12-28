@@ -158,6 +158,122 @@ impl Snapshot {
     }
 }
 
+/// An interactive shell running outside TermScope (Windows Terminal tab,
+/// classic console window, IDE terminal, Win+R shell …) discovered live from
+/// a process snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalTerminal {
+    pub pid: u32,
+    pub name: String,
+    pub parent_pid: Option<u32>,
+    /// Host process that most likely owns the terminal window
+    /// (`WindowsTerminal.exe`, `Code.exe`, explorer, …).
+    pub parent_name: Option<String>,
+    pub cmd: Option<String>,
+    pub user: Option<String>,
+    pub run_time_secs: u64,
+}
+
+/// Shell images that represent interactive consoles worth mirroring.
+pub const EXTERNAL_SHELL_NAMES: &[&str] = &["cmd.exe", "powershell.exe", "pwsh.exe"];
+
+fn is_non_interactive_shell(name_lower: &str, command_line: &str) -> bool {
+    let args: Vec<String> = command_line
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    match name_lower {
+        "cmd.exe" => args.iter().any(|arg| arg == "/c"),
+        "powershell.exe" | "pwsh.exe" => args.iter().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "-command" | "-c" | "-encodedcommand" | "-enc" | "-ec"
+            )
+        }),
+        _ => true,
+    }
+}
+
+/// Hosts that merely broker a console for the real terminal application; their
+/// own parent is shown as the terminal owner instead.
+fn is_console_broker(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "openconsole.exe" | "conhost.exe"
+    )
+}
+
+/// Finds interactive shell processes that are not managed/attached by
+/// TermScope. Every PID in `excluded_root_pids` and all of its descendants are
+/// ignored, so shells running *inside* TermScope sessions (or already mirrored
+/// external terminals) never show up as new candidates.
+pub fn find_external_shells(
+    processes: &[ProcessInfo],
+    excluded_root_pids: &[u32],
+) -> Vec<ExternalTerminal> {
+    use std::collections::{HashMap, HashSet};
+
+    let links: Vec<ProcessLink> = processes
+        .iter()
+        .map(|p| ProcessLink {
+            pid: p.pid,
+            parent_pid: p.parent_pid,
+        })
+        .collect();
+    let mut excluded: HashSet<u32> = HashSet::new();
+    for &root in excluded_root_pids {
+        excluded.insert(root);
+        for child in collect_descendant_pids(&links, root) {
+            excluded.insert(child);
+        }
+    }
+    let by_pid: HashMap<u32, &ProcessInfo> = processes.iter().map(|p| (p.pid, p)).collect();
+
+    let mut found: Vec<ExternalTerminal> = Vec::new();
+    for p in processes {
+        let lower = p.name.to_ascii_lowercase();
+        if !EXTERNAL_SHELL_NAMES.contains(&lower.as_str()) || excluded.contains(&p.pid) {
+            continue;
+        }
+        if let Some(cmd) = &p.cmd {
+            if is_non_interactive_shell(&lower, cmd) {
+                continue;
+            }
+        }
+        let mut parent_pid = p.parent_pid;
+        let mut parent_name = parent_pid
+            .and_then(|pid| by_pid.get(&pid))
+            .map(|parent| parent.name.clone());
+        // Skip console brokers (OpenConsole/conhost) to show the terminal app.
+        if let Some(name) = &parent_name {
+            if is_console_broker(name) {
+                if let Some(broker) = parent_pid.and_then(|pid| by_pid.get(&pid)) {
+                    parent_pid = broker.parent_pid;
+                    parent_name = parent_pid
+                        .and_then(|pid| by_pid.get(&pid))
+                        .map(|parent| parent.name.clone());
+                }
+            }
+        }
+        found.push(ExternalTerminal {
+            pid: p.pid,
+            name: p.name.clone(),
+            parent_pid,
+            parent_name,
+            cmd: p.cmd.clone(),
+            user: p.user.clone(),
+            run_time_secs: p.run_time_secs,
+        });
+    }
+    found.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.pid.cmp(&b.pid))
+    });
+    found
+}
+
 /// Sort orders understood by the CLI and the HTTP API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -366,6 +482,60 @@ mod tests {
         assert_eq!(kids, vec![101, 102, 103]);
         assert_eq!(collect_descendant_pids(&links, 999), vec![104]);
         assert!(collect_descendant_pids(&links, 104).is_empty());
+    }
+
+    #[test]
+    fn external_shell_candidates_are_filtered_correctly() {
+        let mk = |pid: u32, parent: Option<u32>, name: &str, cmd: Option<&str>| {
+            let mut p = proc(pid, parent, name, 0.0, 0);
+            p.cmd = cmd.map(str::to_string);
+            p.user = Some("tester".to_string());
+            p
+        };
+        let procs = vec![
+            mk(10, None, "WindowsTerminal.exe", None),
+            mk(11, Some(10), "OpenConsole.exe", None),
+            mk(12, Some(11), "cmd.exe", Some("C:\\Windows\\system32\\cmd.exe")),
+            mk(20, Some(10), "powershell.exe", Some("powershell.exe -NoLogo")),
+            mk(30, Some(1), "cmd.exe", Some("cmd.exe /c echo build")),
+            mk(31, Some(1), "powershell.exe", Some("powershell.exe -NoProfile -Command 1+1")),
+            mk(40, None, "TermScope.exe", None),
+            mk(41, Some(40), "powershell.exe", Some("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")),
+            mk(42, Some(41), "cmd.exe", Some("cmd.exe")),
+            mk(50, Some(1), "pwsh.exe", Some("pwsh.exe")),
+            mk(51, Some(50), "cmd.exe", Some("cmd.exe")),
+        ];
+        // 40 is a managed shell root (e.g. a TermScope session), 50 is already mirrored.
+        let found = find_external_shells(&procs, &[40, 50]);
+        let pids: Vec<u32> = found.iter().map(|t| t.pid).collect();
+        assert!(pids.contains(&12), "Windows Terminal cmd tab should be listed");
+        assert!(pids.contains(&20), "interactive PowerShell should be listed");
+        assert!(!pids.contains(&30), "one-shot cmd /c should be skipped");
+        assert!(!pids.contains(&31), "powershell -Command should be skipped");
+        assert!(!pids.contains(&41) && !pids.contains(&42), "managed session tree excluded");
+        assert!(!pids.contains(&50) && !pids.contains(&51), "attached external tree excluded");
+
+        let cmd_tab = found.iter().find(|t| t.pid == 12).expect("cmd tab");
+        assert_eq!(cmd_tab.parent_pid, Some(10));
+        assert_eq!(cmd_tab.parent_name.as_deref(), Some("WindowsTerminal.exe"));
+        assert_eq!(cmd_tab.user.as_deref(), Some("tester"));
+    }
+
+    #[test]
+    fn external_shell_listing_is_sorted() {
+        let mk = |pid: u32, name: &str, cmd: &str| {
+            let mut p = proc(pid, Some(1), name, 0.0, 0);
+            p.cmd = Some(cmd.to_string());
+            p
+        };
+        let procs = vec![
+            mk(3, "pwsh.exe", "pwsh.exe"),
+            mk(1, "cmd.exe", "cmd.exe"),
+            mk(2, "powershell.exe", "powershell.exe"),
+        ];
+        let found = find_external_shells(&procs, &[]);
+        let names: Vec<&str> = found.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["cmd.exe", "powershell.exe", "pwsh.exe"]);
     }
 
     #[test]

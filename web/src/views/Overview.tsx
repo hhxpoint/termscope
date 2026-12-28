@@ -17,11 +17,14 @@ interface OverviewProps {
   history: HistoryPoint[];
   terminals: TerminalInfo[];
   live: boolean;
+  alertCount: number;
   onOpenProcesses: (filter?: string) => void;
   onOpenTerminals: () => void;
+  onOpenInsights: () => void;
+  onLaunchFirstWorkspace: () => void;
 }
 
-export function Overview({ snapshot, history, terminals, live, onOpenProcesses, onOpenTerminals }: OverviewProps) {
+export function Overview({ snapshot, history, terminals, live, alertCount, onOpenProcesses, onOpenTerminals, onOpenInsights, onLaunchFirstWorkspace }: OverviewProps) {
   if (!snapshot) {
     return (
       <div className="view">
@@ -47,6 +50,10 @@ export function Overview({ snapshot, history, terminals, live, onOpenProcesses, 
   const networks = [...system.networks]
     .sort((a, b) => b.total_received_bytes + b.total_transmitted_bytes - (a.total_received_bytes + a.total_transmitted_bytes))
     .slice(0, 5);
+  const gpuMax = system.gpus.reduce((max, gpu) => Math.max(max, gpu.utilization_percent), 0);
+  const pressure = Math.round(Math.min(100, 0.45 * system.cpu_percent + 0.35 * memPct + 0.2 * gpuMax));
+  const pressureLabel = pressure >= 80 ? '高压运行' : pressure >= 50 ? '中度负载' : '从容稳定';
+  const pressureTone = pressure >= 80 ? 'high' : pressure >= 50 ? 'mid' : 'calm';
 
   return (
     <div className="view">
@@ -63,6 +70,23 @@ export function Overview({ snapshot, history, terminals, live, onOpenProcesses, 
         </div>
       </header>
 
+      <section className={`pressure-band tone-${pressureTone}`}>
+        <div className="pressure-gauge">
+          <div className="pressure-score mono">{pressure}</div>
+          <span>综合负载指数</span>
+        </div>
+        <div className="pressure-copy">
+          <div className="pressure-title"><strong>{pressureLabel}</strong><span className="eyebrow">THERMAL &amp; COMPUTE PRESSURE</span></div>
+          <p>按 CPU 45%、内存 35%、GPU 20% 加权评估当前算力压力；持续超阈值情况可在「资源洞察」配置自动告警。</p>
+        </div>
+        <div className="pressure-actions">
+          {alertCount > 0 && <button className="btn sm danger-ghost" onClick={onOpenInsights}>{alertCount} 条告警记录</button>}
+          <button className="btn sm ghost" onClick={onOpenInsights}>趋势与告警</button>
+          <button className="btn sm ghost" onClick={onLaunchFirstWorkspace}>一键工作区</button>
+          <button className="btn sm primary" onClick={onOpenTerminals}>进入多终端</button>
+        </div>
+      </section>
+
       <section className="stats-grid">
         <article className="stat-card">
           <div className="stat-head">
@@ -70,7 +94,7 @@ export function Overview({ snapshot, history, terminals, live, onOpenProcesses, 
             <span className="stat-tag">{system.cpu_count} 逻辑核心</span>
           </div>
           <div className="stat-value">{formatPercent(system.cpu_percent)}</div>
-          <Sparkline values={history.map((point) => point.cpu)} color="#2dd4bf" max={100} />
+          <Sparkline values={history.map((point) => point.cpu)} color="#f29f58" max={100} />
         </article>
         <article className="stat-card">
           <div className="stat-head">
@@ -78,7 +102,7 @@ export function Overview({ snapshot, history, terminals, live, onOpenProcesses, 
             <span className="stat-tag">{formatBytes(system.mem_total_bytes)} 总量</span>
           </div>
           <div className="stat-value">{formatPercent(memPct)}</div>
-          <Sparkline values={history.map((point) => point.mem)} color="#60a5fa" max={100} />
+          <Sparkline values={history.map((point) => point.mem)} color="#e9c46a" max={100} />
           <div className="stat-sub">
             {formatBytes(system.mem_used_bytes)} 已用 · {formatBytes(system.mem_available_bytes)} 可用
           </div>

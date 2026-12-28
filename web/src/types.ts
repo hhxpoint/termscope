@@ -100,6 +100,40 @@ export interface HistorySample {
   mem_used_bytes: number;
   mem_total_bytes: number;
   process_count: number;
+  gpu_percent: number;
+  gpu_mem_percent: number;
+}
+
+export interface WorkspaceSessionSpec {
+  shell?: string | null;
+  args?: string[] | null;
+  cwd?: string | null;
+  title?: string | null;
+  command?: string | null;
+}
+
+export interface WorkspaceInput {
+  name: string;
+  description: string;
+  color: string;
+  sessions: WorkspaceSessionSpec[];
+}
+
+export interface WorkspaceProfile extends WorkspaceInput {
+  id: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface WorkspaceLaunchResponse {
+  profile_id: string;
+  created: TerminalInfo[];
+  failed: { title: string; error: string }[];
+}
+
+export interface BroadcastResponse {
+  delivered: string[];
+  failed: { id: string; error: string }[];
 }
 
 export interface KillResponse {
@@ -119,6 +153,7 @@ export interface TrimResponse {
 }
 
 export type TerminalStatus = 'running' | 'exited';
+export type TerminalKind = 'conpty' | 'external';
 
 export interface TerminalInfo {
   id: string;
@@ -132,6 +167,18 @@ export interface TerminalInfo {
   status: TerminalStatus;
   exit_code: number | null;
   bytes_out: number;
+  kind: TerminalKind;
+}
+
+/** Interactive shell running outside TermScope that can be mirrored in. */
+export interface ExternalTerminal {
+  pid: number;
+  name: string;
+  parent_pid: number | null;
+  parent_name: string | null;
+  cmd: string | null;
+  user: string | null;
+  run_time_secs: number;
 }
 
 export interface CloseOutcome {
@@ -159,3 +206,16 @@ export type TerminalWsFrame =
   | { type: 'output'; start_offset: number; end_offset: number; truncated: boolean; data_base64: string }
   | { type: 'synced'; cursor: number }
   | { type: 'exit'; exit_code: number | null };
+
+export interface TerminalOutputResponse {
+  id: string;
+  status: TerminalInfo['status'];
+  exit_code: number | null;
+  start_offset: number;
+  next_offset: number;
+  total_written: number;
+  oldest_offset: number;
+  truncated: boolean;
+  data_base64: string;
+  text: string;
+}

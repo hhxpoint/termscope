@@ -158,6 +158,9 @@ struct AutostartArgs {
 }
 
 fn main() -> Result<()> {
+    if let Some(pid) = console_bridge_target() {
+        std::process::exit(termscope_sys::run_console_bridge(pid));
+    }
     let cli = Cli::parse();
     match cli.command {
         Command::Ps(args) => run_ps(args),
@@ -192,6 +195,15 @@ fn run_autostart(args: AutostartArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Hidden helper mode used by the terminal manager's external-terminal bridge.
+fn console_bridge_target() -> Option<u32> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--console-bridge") {
+        return Some(args.next().and_then(|value| value.parse().ok()).unwrap_or(0));
+    }
+    None
 }
 
 fn take_snapshot() -> Snapshot {

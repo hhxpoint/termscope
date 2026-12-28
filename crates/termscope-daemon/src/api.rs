@@ -8,7 +8,9 @@
 //! - Every termination/trim request is vetted by [`SafetyPolicy`] plus the OS
 //!   `IsProcessCritical` flag and a PID-identity check before touching a process.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -22,18 +24,19 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use termscope_core::{
-    collect_descendants, sort_processes, HistoryRing, HistorySample, KillDenyReason, KillDenied,
-    ProcessInfo, ProcessSort, SafetyPolicy, Snapshot,
+    collect_descendants, find_external_shells, sort_processes, ExternalTerminal, HistoryRing,
+    HistorySample, KillDenyReason, KillDenied, ProcessInfo, ProcessSort, SafetyPolicy, Snapshot,
 };
 use termscope_sys::SysError;
 use termscope_terminal::{
-    CloseOutcome, SessionEvent, TerminalConfig, TerminalError, TerminalInfo, TerminalManager,
-    TerminalStatus,
+    CloseOutcome, SessionEvent, TerminalConfig, TerminalError, TerminalInfo, TerminalKind,
+    TerminalManager, TerminalStatus,
 };
 use tokio::sync::watch;
 use tower_http::cors::CorsLayer;
 
 use crate::collector::CollectorHandle;
+use crate::workspaces::{WorkspaceInput, WorkspaceProfile, WorkspaceStore};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -47,6 +50,7 @@ struct AppStateInner {
     snapshots: watch::Receiver<Option<Arc<Snapshot>>>,
     history: Arc<Mutex<HistoryRing>>,
     terminals: Arc<TerminalManager>,
+    workspaces: Arc<WorkspaceStore>,
     started_at: Instant,
     interval_ms: u64,
     elevated: bool,
@@ -84,6 +88,7 @@ impl AppState {
                 snapshots: collector.subscribe(),
                 history: collector.history_store(),
                 terminals,
+                workspaces: Arc::new(WorkspaceStore::load(WorkspaceStore::default_path())),
                 started_at: Instant::now(),
                 interval_ms,
                 elevated: termscope_sys::is_elevated(),
@@ -95,6 +100,10 @@ impl AppState {
     /// Shared terminal session manager.
     pub fn terminals(&self) -> Arc<TerminalManager> {
         Arc::clone(&self.inner.terminals)
+    }
+
+    pub fn workspaces(&self) -> Arc<WorkspaceStore> {
+        Arc::clone(&self.inner.workspaces)
     }
 
     pub fn token(&self) -> &str {
@@ -521,11 +530,33 @@ fn encode_base64(data: &[u8]) -> String {
 #[derive(Serialize)]
 struct TerminalsResponse {
     terminals: Vec<TerminalInfo>,
+    /// Interactive shells running elsewhere on the machine that TermScope can
+    /// mirror (`POST /api/terminals/attach`).
+    external: Vec<ExternalTerminal>,
+}
+
+fn excluded_external_roots(terminals: &[TerminalInfo]) -> Vec<u32> {
+    terminals
+        .iter()
+        .filter_map(|terminal| match terminal.kind {
+            TerminalKind::ConPty => (terminal.status == TerminalStatus::Running)
+                .then_some(terminal.pid)
+                .flatten(),
+            TerminalKind::External => terminal.pid,
+        })
+        .collect()
 }
 
 async fn list_terminals(State(state): State<AppState>) -> Json<TerminalsResponse> {
+    let terminals = state.terminals().list();
+    let excluded = excluded_external_roots(&terminals);
+    let external = match state.latest() {
+        Some(snapshot) => find_external_shells(&snapshot.processes, &excluded),
+        None => Vec::new(),
+    };
     Json(TerminalsResponse {
-        terminals: state.terminals().list(),
+        terminals,
+        external,
     })
 }
 
@@ -542,6 +573,19 @@ async fn get_terminal(
     State(state): State<AppState>,
 ) -> Result<Json<TerminalInfo>, ApiError> {
     Ok(Json(state.terminals().info(&id)?))
+}
+
+#[derive(Deserialize)]
+struct TerminalAttachRequest {
+    pid: u32,
+}
+
+async fn attach_terminal(
+    State(state): State<AppState>,
+    Json(body): Json<TerminalAttachRequest>,
+) -> Result<Json<TerminalInfo>, ApiError> {
+    let info = state.terminals().attach_external(body.pid)?;
+    Ok(Json(info))
 }
 
 async fn delete_terminal(
@@ -563,6 +607,147 @@ async fn terminal_input(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     state.terminals().write(&id, &body.data)?;
     Ok(Json(json!({ "ok": true, "id": id })))
+}
+
+#[derive(Deserialize)]
+struct TerminalBroadcastRequest {
+    #[serde(default)]
+    ids: Vec<String>,
+    data: String,
+}
+
+#[derive(Serialize)]
+struct TerminalBroadcastResponse {
+    delivered: Vec<String>,
+    failed: Vec<serde_json::Value>,
+}
+
+async fn broadcast_terminal_input(
+    State(state): State<AppState>,
+    Json(body): Json<TerminalBroadcastRequest>,
+) -> Result<Json<TerminalBroadcastResponse>, ApiError> {
+    if body.data.is_empty() || body.data.len() > 16 * 1024 || body.data.contains('\0') {
+        return Err(ApiError::BadRequest("广播输入长度需为 1–16384 字节且不含 NUL".to_string()));
+    }
+    let ids: Vec<String> = if body.ids.is_empty() {
+        state
+            .terminals()
+            .list()
+            .into_iter()
+            .filter(|t| t.status == TerminalStatus::Running)
+            .map(|t| t.id)
+            .collect()
+    } else {
+        body.ids.into_iter().collect::<BTreeSet<_>>().into_iter().collect()
+    };
+    if ids.len() > 64 {
+        return Err(ApiError::BadRequest("单次广播最多 64 个会话".to_string()));
+    }
+    let mut delivered = Vec::new();
+    let mut failed = Vec::new();
+    for id in ids {
+        match state.terminals().write(&id, &body.data) {
+            Ok(()) => delivered.push(id),
+            Err(err) => failed.push(json!({ "id": id, "error": err.to_string() })),
+        }
+    }
+    Ok(Json(TerminalBroadcastResponse { delivered, failed }))
+}
+
+async fn list_workspaces(State(state): State<AppState>) -> Json<Vec<WorkspaceProfile>> {
+    Json(state.workspaces().list())
+}
+
+async fn create_workspace(
+    State(state): State<AppState>,
+    Json(input): Json<WorkspaceInput>,
+) -> Result<Json<WorkspaceProfile>, ApiError> {
+    let profile = state.workspaces().create(input).map_err(ApiError::BadRequest)?;
+    Ok(Json(profile))
+}
+
+async fn update_workspace(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+    Json(input): Json<WorkspaceInput>,
+) -> Result<Json<WorkspaceProfile>, ApiError> {
+    state
+        .workspaces()
+        .update(&id, input)
+        .map_err(ApiError::BadRequest)?
+        .map(Json)
+        .ok_or_else(|| ApiError::NotFound(format!("工作区 {id} 不存在")))
+}
+
+async fn delete_workspace(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let removed = state.workspaces().delete(&id).map_err(ApiError::BadRequest)?;
+    if !removed {
+        return Err(ApiError::NotFound(format!("工作区 {id} 不存在")));
+    }
+    Ok(Json(json!({ "removed": true, "id": id })))
+}
+
+#[derive(Serialize)]
+struct WorkspaceLaunchFailure {
+    title: String,
+    error: String,
+}
+
+#[derive(Serialize)]
+struct WorkspaceLaunchResponse {
+    profile_id: String,
+    created: Vec<TerminalInfo>,
+    failed: Vec<WorkspaceLaunchFailure>,
+}
+
+async fn launch_workspace(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+) -> Result<Json<WorkspaceLaunchResponse>, ApiError> {
+    let profile = state
+        .workspaces()
+        .get(&id)
+        .ok_or_else(|| ApiError::NotFound(format!("工作区 {id} 不存在")))?;
+    let mut created = Vec::new();
+    let mut failed = Vec::new();
+    for spec in &profile.sessions {
+        let config = TerminalConfig {
+            shell: spec.shell.clone(),
+            args: spec.args.clone(),
+            cwd: spec.cwd.clone(),
+            title: spec.title.clone(),
+            cols: Some(120),
+            rows: Some(32),
+            env: None,
+            headless: Some(false),
+        };
+        match state.terminals().create(config) {
+            Ok(info) => {
+                if let Some(command) = spec.command.clone().filter(|c| !c.trim().is_empty()) {
+                    let manager = Arc::clone(&state.terminals());
+                    let session_id = info.id.clone();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(1200));
+                        let line = format!("{}\r", command.trim_end_matches(['\r', '\n']));
+                        let _ = manager.write(&session_id, &line);
+                    });
+                }
+                created.push(info);
+            }
+            Err(err) => failed.push(WorkspaceLaunchFailure {
+                title: spec.title.clone().unwrap_or_else(|| "未命名会话".to_string()),
+                error: err.to_string(),
+            }),
+        }
+    }
+    Ok(Json(WorkspaceLaunchResponse {
+        profile_id: profile.id,
+        created,
+        failed,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -862,11 +1047,19 @@ pub fn router(state: AppState) -> Router {
             "/api/terminals",
             get(list_terminals).post(create_terminal),
         )
+        .route("/api/terminals/attach", post(attach_terminal))
+        .route("/api/terminals/broadcast", post(broadcast_terminal_input))
         .route("/api/terminals/{id}", get(get_terminal).delete(delete_terminal))
         .route("/api/terminals/{id}/input", post(terminal_input))
         .route("/api/terminals/{id}/resize", post(terminal_resize))
         .route("/api/terminals/{id}/output", get(terminal_output))
         .route("/api/terminals/{id}/stream", get(terminal_stream))
+        .route("/api/workspaces", get(list_workspaces).post(create_workspace))
+        .route(
+            "/api/workspaces/{id}",
+            axum::routing::put(update_workspace).delete(delete_workspace),
+        )
+        .route("/api/workspaces/{id}/launch", post(launch_workspace))
         .route("/api/stream", get(stream))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 

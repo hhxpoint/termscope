@@ -15,6 +15,10 @@ pub struct HistorySample {
     pub mem_used_bytes: u64,
     pub mem_total_bytes: u64,
     pub process_count: usize,
+    #[serde(default)]
+    pub gpu_percent: f32,
+    #[serde(default)]
+    pub gpu_mem_percent: f32,
 }
 
 impl HistorySample {
@@ -26,6 +30,21 @@ impl HistorySample {
             mem_used_bytes: snapshot.system.mem_used_bytes,
             mem_total_bytes: snapshot.system.mem_total_bytes,
             process_count: snapshot.system.process_count,
+            gpu_percent: snapshot
+                .system
+                .gpus
+                .iter()
+                .map(|gpu| gpu.utilization_percent)
+                .fold(0.0_f32, f32::max),
+            gpu_mem_percent: snapshot
+                .system
+                .gpus
+                .iter()
+                .filter(|gpu| gpu.dedicated_video_memory_bytes > 0)
+                .map(|gpu| {
+                    (gpu.dedicated_used_bytes as f32 / gpu.dedicated_video_memory_bytes as f32) * 100.0
+                })
+                .fold(0.0_f32, f32::max),
         }
     }
 }
@@ -89,6 +108,8 @@ mod tests {
             mem_used_bytes: seq,
             mem_total_bytes: 100,
             process_count: 1,
+            gpu_percent: 0.0,
+            gpu_mem_percent: 0.0,
         }
     }
 

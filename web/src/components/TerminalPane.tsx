@@ -6,28 +6,40 @@ import { wsTerminal } from '../api';
 import { decodeBase64 } from '../format';
 import type { TerminalInfo, TerminalWsFrame } from '../types';
 
-const THEME = {
-  background: '#080d16',
-  foreground: '#d7e3f4',
-  cursor: '#2dd4bf',
-  cursorAccent: '#080d16',
-  selectionBackground: 'rgba(45, 212, 191, 0.28)',
-  black: '#1b2434',
-  red: '#f87171',
-  green: '#34d399',
-  yellow: '#fbbf24',
-  blue: '#60a5fa',
-  magenta: '#c084fc',
-  cyan: '#2dd4bf',
-  white: '#d7e3f4',
-  brightBlack: '#475569',
-  brightRed: '#fca5a5',
-  brightGreen: '#6ee7b7',
-  brightYellow: '#fcd34d',
-  brightBlue: '#93c5fd',
-  brightMagenta: '#d8b4fe',
-  brightCyan: '#5eead4',
-  brightWhite: '#f8fafc',
+const EMBER_THEME = {
+  background: '#1b1512',
+  foreground: '#f0e4d4',
+  cursor: '#f29f58',
+  cursorAccent: '#1b1512',
+  selectionBackground: 'rgba(242, 159, 88, 0.28)',
+  black: '#2b231d',
+  red: '#ef7b62',
+  green: '#8bc7a7',
+  yellow: '#e9c46a',
+  blue: '#9bbcd0',
+  magenta: '#d59ab3',
+  cyan: '#78c2b0',
+  white: '#f0e4d4',
+  brightBlack: '#756558',
+  brightRed: '#ff9c86',
+  brightGreen: '#a7dec0',
+  brightYellow: '#f4d88b',
+  brightBlue: '#b7d2e3',
+  brightMagenta: '#e7b6cb',
+  brightCyan: '#9ad8ca',
+  brightWhite: '#fff8ee',
+};
+
+const PAPER_THEME = {
+  ...EMBER_THEME,
+  background: '#fbf5ea',
+  foreground: '#2d241c',
+  cursor: '#c95c2e',
+  cursorAccent: '#fbf5ea',
+  selectionBackground: 'rgba(201, 92, 46, 0.18)',
+  black: '#4a3b30',
+  white: '#3b2f26',
+  brightBlack: '#8c7a6a',
 };
 
 interface TerminalPaneProps {
@@ -54,13 +66,14 @@ export function TerminalPane({ session, active, fresh, onInfo, onExit }: Termina
     // session should flush held back ConPTY cursor-query replies.
     let freshOnMount = fresh;
 
+    const initialTheme = document.documentElement.dataset.theme === 'paper' ? PAPER_THEME : EMBER_THEME;
     const term = new Terminal({
       fontFamily: '"Cascadia Mono", "JetBrains Mono", Consolas, "Courier New", monospace',
-      fontSize: 13,
+      fontSize: Number(localStorage.getItem('termscope_term_font') ?? 13) || 13,
       lineHeight: 1.25,
       cursorBlink: true,
       scrollback: 5000,
-      theme: THEME,
+      theme: initialTheme,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -82,7 +95,7 @@ export function TerminalPane({ session, active, fresh, onInfo, onExit }: Termina
     };
 
     const sendResize = () => {
-      if (disposed || !activeRef.current) return;
+      if (disposed) return;
       if (host.clientWidth < 40 || host.clientHeight < 40) return;
       try {
         fit.fit();
@@ -99,7 +112,7 @@ export function TerminalPane({ session, active, fresh, onInfo, onExit }: Termina
 
     refitRef.current = () => {
       sendResize();
-      term.focus();
+      if (activeRef.current) term.focus();
     };
 
     term.onData((data) => {
@@ -165,9 +178,21 @@ export function TerminalPane({ session, active, fresh, onInfo, onExit }: Termina
     connect();
 
     const observer = new ResizeObserver(() => {
-      if (activeRef.current) scheduleResize();
+      scheduleResize();
     });
     observer.observe(host);
+    const themeObserver = new MutationObserver(() => {
+      term.options.theme = document.documentElement.dataset.theme === 'paper' ? PAPER_THEME : EMBER_THEME;
+    });
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    const onFontChange = (event: Event) => {
+      const size = Number((event as CustomEvent<number>).detail);
+      if (size >= 10 && size <= 24) {
+        term.options.fontSize = size;
+        sendResize();
+      }
+    };
+    window.addEventListener('termscope:font', onFontChange);
 
     if (activeRef.current) {
       connectTimer = window.setTimeout(() => {
@@ -180,6 +205,8 @@ export function TerminalPane({ session, active, fresh, onInfo, onExit }: Termina
       disposed = true;
       refitRef.current = null;
       observer.disconnect();
+      themeObserver.disconnect();
+      window.removeEventListener('termscope:font', onFontChange);
       window.clearTimeout(reconnectTimer);
       window.clearTimeout(resizeTimer);
       window.clearTimeout(connectTimer);

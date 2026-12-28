@@ -120,6 +120,7 @@ impl Monitor {
                 .with_cpu()
                 .with_disk_usage()
                 .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_cmd(UpdateKind::OnlyIfNotSet)
                 .with_user(UpdateKind::OnlyIfNotSet),
         );
         self.disks.refresh(true);

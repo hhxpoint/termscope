@@ -14,8 +14,10 @@ mod session;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde::{Deserialize, Serialize};
@@ -26,8 +28,8 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use session::{
-    lock, spawn_reader, spawn_waiter, OutputBuffer, SessionShared, EVENT_CHANNEL_CAPACITY,
-    OUTPUT_BUFFER_LIMIT,
+    lock, spawn_external_pump, spawn_reader, spawn_waiter, Backend, ExternalBackend, OutputBuffer,
+    PtyBackend, SessionShared, EVENT_CHANNEL_CAPACITY, OUTPUT_BUFFER_LIMIT,
 };
 
 pub use session::{OutputSlice, SessionEvent};
@@ -71,6 +73,17 @@ pub enum TerminalStatus {
     Exited,
 }
 
+/// Where a session lives: a ConPTY owned by TermScope, or an external console
+/// (Windows Terminal tab, classic console window, IDE terminal ...) mirrored
+/// through the console bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalKind {
+    #[default]
+    ConPty,
+    External,
+}
+
 /// Snapshot of a session, safe to send over HTTP/IPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalInfo {
@@ -87,6 +100,9 @@ pub struct TerminalInfo {
     pub exit_code: Option<u32>,
     /// Total bytes ever produced by the session (also the output cursor end).
     pub bytes_out: u64,
+    /// `conpty` for TermScope-owned shells, `external` for mirrored terminals.
+    #[serde(default)]
+    pub kind: TerminalKind,
 }
 
 /// Result of closing a session.
@@ -122,6 +138,9 @@ pub struct TerminalManager {
     policy: SafetyPolicy,
     self_pid: u32,
     max_sessions: usize,
+    /// Executable that implements `--console-bridge <pid>` (TermScope.exe or
+    /// termscope-cli.exe); defaults to the current executable.
+    bridge_exe: PathBuf,
 }
 
 impl Default for TerminalManager {
@@ -136,12 +155,20 @@ impl TerminalManager {
     }
 
     pub fn with_max_sessions(max_sessions: usize) -> Self {
+        let bridge_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("TermScope.exe"));
         Self {
             sessions: RwLock::new(HashMap::new()),
             policy: SafetyPolicy::windows_default(),
             self_pid: std::process::id(),
             max_sessions: max_sessions.max(1),
+            bridge_exe,
         }
+    }
+
+    /// Overrides the executable used to spawn external console bridges.
+    pub fn with_bridge_exe(mut self, bridge_exe: impl Into<PathBuf>) -> Self {
+        self.bridge_exe = bridge_exe.into();
+        self
     }
 
     fn read_sessions(&self) -> RwLockReadGuard<'_, HashMap<String, Arc<SessionShared>>> {
@@ -239,16 +266,19 @@ impl TerminalManager {
             status: TerminalStatus::Running,
             exit_code: None,
             bytes_out: 0,
+            kind: TerminalKind::ConPty,
         };
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let shared = Arc::new(SessionShared {
             id: id.clone(),
             info: Mutex::new(info.clone()),
-            master: Mutex::new(Some(pair.master)),
-            writer: Mutex::new(Some(writer)),
-            child: Mutex::new(child),
             output: Mutex::new(OutputBuffer::new(OUTPUT_BUFFER_LIMIT)),
             events,
+            backend: Backend::Pty(PtyBackend {
+                master: Mutex::new(Some(pair.master)),
+                writer: Mutex::new(Some(writer)),
+                child: Mutex::new(child),
+            }),
         });
         sessions.insert(id, Arc::clone(&shared));
         drop(sessions);
@@ -256,6 +286,89 @@ impl TerminalManager {
         let answer_dsr = config.headless.unwrap_or(true);
         spawn_reader(Arc::clone(&shared), reader, answer_dsr);
         spawn_waiter(shared);
+        Ok(info)
+    }
+
+    /// Mirrors an existing console process (Windows Terminal tab, classic
+    /// console, IDE terminal ...) through the console bridge. Calling again
+    /// for a PID that is already mirrored returns the existing session.
+    pub fn attach_external(&self, target_pid: u32) -> Result<TerminalInfo, TerminalError> {
+        if target_pid == 0 {
+            return Err(TerminalError::Spawn("invalid pid 0".to_string()));
+        }
+        let mut sessions = self.write_sessions();
+        for existing in sessions.values() {
+            if let Backend::External(external) = &existing.backend {
+                if external.target_pid == target_pid {
+                    let info = lock(&existing.info).clone();
+                    return Ok(info);
+                }
+            }
+        }
+        if sessions.len() >= self.max_sessions {
+            return Err(TerminalError::TooManySessions(self.max_sessions));
+        }
+        let name = termscope_sys::quick_process_table()
+            .into_iter()
+            .find(|row| row.pid == target_pid)
+            .map(|row| row.name)
+            .ok_or_else(|| TerminalError::NotFound(format!("pid {target_pid}")))?;
+
+        let mut command = Command::new(&self.bridge_exe);
+        command
+            .arg("--console-bridge")
+            .arg(target_pid.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|err| TerminalError::Spawn(format!("console bridge: {err}")))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| TerminalError::Spawn("console bridge stdin unavailable".to_string()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| TerminalError::Spawn("console bridge stdout unavailable".to_string()))?;
+
+        let id = self.next_id(&sessions);
+        let info = TerminalInfo {
+            id: id.clone(),
+            title: format!("外部终端 · {name}"),
+            shell: name,
+            cwd: None,
+            created_at_ms: now_ms(),
+            pid: Some(target_pid),
+            cols: DEFAULT_COLS,
+            rows: DEFAULT_ROWS,
+            status: TerminalStatus::Running,
+            exit_code: None,
+            bytes_out: 0,
+            kind: TerminalKind::External,
+        };
+        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let shared = Arc::new(SessionShared {
+            id: id.clone(),
+            info: Mutex::new(info.clone()),
+            output: Mutex::new(OutputBuffer::new(OUTPUT_BUFFER_LIMIT)),
+            events,
+            backend: Backend::External(ExternalBackend {
+                target_pid,
+                stdin: Mutex::new(Some(stdin)),
+                bridge: Mutex::new(Some(child)),
+            }),
+        });
+        sessions.insert(id, Arc::clone(&shared));
+        drop(sessions);
+        spawn_external_pump(shared, stdout);
         Ok(info)
     }
 
@@ -282,17 +395,7 @@ impl TerminalManager {
         if lock(&shared.info).status == TerminalStatus::Exited {
             return Err(TerminalError::Exited(id.to_string()));
         }
-        let mut guard = lock(&shared.writer);
-        let Some(writer) = guard.as_mut() else {
-            return Err(TerminalError::Exited(id.to_string()));
-        };
-        writer
-            .write_all(data.as_bytes())
-            .map_err(|err| TerminalError::Io(err.to_string()))?;
-        writer
-            .flush()
-            .map_err(|err| TerminalError::Io(err.to_string()))?;
-        Ok(())
+        shared.write_input(data).map_err(TerminalError::Io)
     }
 
     /// Resizes the pseudo console; resizing an exited session is a no-op.
@@ -301,10 +404,15 @@ impl TerminalManager {
             return Err(TerminalError::InvalidSize { cols, rows });
         }
         let shared = self.get(id)?;
+        let Some(pty) = shared.pty() else {
+            // External terminals keep their own size; the mirrored frame
+            // updates `cols`/`rows` whenever the real window is resized.
+            return Ok(lock(&shared.info).clone());
+        };
         if lock(&shared.info).status == TerminalStatus::Exited {
             return Ok(lock(&shared.info).clone());
         }
-        let master_guard = lock(&shared.master);
+        let master_guard = lock(&pty.master);
         let Some(master) = master_guard.as_ref() else {
             return Ok(lock(&shared.info).clone());
         };
@@ -347,70 +455,99 @@ impl TerminalManager {
             .ok_or_else(|| TerminalError::NotFound(id.to_string()))?;
 
         let info = lock(&shared.info).clone();
-
         let mut killed = Vec::new();
         let mut failed = Vec::new();
-        if info.status == TerminalStatus::Running {
-            if let Some(root_pid) = info.pid {
-                let table = termscope_sys::quick_process_table();
-                let links: Vec<ProcessLink> = table
-                    .iter()
-                    .map(|row| ProcessLink {
-                        pid: row.pid,
-                        parent_pid: row.parent_pid,
-                    })
-                    .collect();
-                let mut targets: Vec<(u32, String, u64)> = collect_descendant_pids(&links, root_pid)
-                    .into_iter()
-                    .filter_map(|child| table.iter().find(|row| row.pid == child))
-                    .map(|row| (row.pid, row.name.clone(), row.start_time_secs))
-                    .collect();
-                // BFS order reversed = deepest descendants first; the shell
-                // root goes last so nothing is respawned mid-cleanup.
-                targets.reverse();
-                if let Some(row) = table.iter().find(|row| row.pid == root_pid) {
-                    targets.push((row.pid, row.name.clone(), row.start_time_secs));
-                }
 
-                for (pid, name, start_time_secs) in targets {
-                    if pid == self.self_pid {
-                        continue;
-                    }
-                    let critical = if pid == 0 || pid == 4 {
-                        false
-                    } else {
-                        match termscope_sys::is_critical(pid) {
-                            Ok(flag) => flag,
-                            Err(SysError::NotFound(_)) => continue,
-                            Err(err) => {
-                                failed.push(format!("pid {pid} ({name}): {err}"));
+        match &shared.backend {
+            Backend::Pty(pty) => {
+                if info.status == TerminalStatus::Running {
+                    if let Some(root_pid) = info.pid {
+                        let table = termscope_sys::quick_process_table();
+                        let links: Vec<ProcessLink> = table
+                            .iter()
+                            .map(|row| ProcessLink {
+                                pid: row.pid,
+                                parent_pid: row.parent_pid,
+                            })
+                            .collect();
+                        let mut targets: Vec<(u32, String, u64)> =
+                            collect_descendant_pids(&links, root_pid)
+                                .into_iter()
+                                .filter_map(|child| table.iter().find(|row| row.pid == child))
+                                .map(|row| (row.pid, row.name.clone(), row.start_time_secs))
+                                .collect();
+                        // BFS order reversed = deepest descendants first; the shell
+                        // root goes last so nothing is respawned mid-cleanup.
+                        targets.reverse();
+                        if let Some(row) = table.iter().find(|row| row.pid == root_pid) {
+                            targets.push((row.pid, row.name.clone(), row.start_time_secs));
+                        }
+
+                        for (pid, name, start_time_secs) in targets {
+                            if pid == self.self_pid {
                                 continue;
                             }
+                            let critical = if pid == 0 || pid == 4 {
+                                false
+                            } else {
+                                match termscope_sys::is_critical(pid) {
+                                    Ok(flag) => flag,
+                                    Err(SysError::NotFound(_)) => continue,
+                                    Err(err) => {
+                                        failed.push(format!("pid {pid} ({name}): {err}"));
+                                        continue;
+                                    }
+                                }
+                            };
+                            if let Err(denied) =
+                                self.policy.check_kill(pid, &name, critical, self.self_pid)
+                            {
+                                failed.push(format!(
+                                    "pid {pid} ({name}): skipped ({})",
+                                    denied.reason
+                                ));
+                                continue;
+                            }
+                            match termscope_sys::terminate_process(pid, Some(start_time_secs)) {
+                                Ok(()) => killed.push(pid),
+                                Err(SysError::NotFound(_)) => {}
+                                Err(err) => failed.push(format!("pid {pid} ({name}): {err}")),
+                            }
                         }
-                    };
-                    if let Err(denied) = self
-                        .policy
-                        .check_kill(pid, &name, critical, self.self_pid)
-                    {
-                        failed.push(format!("pid {pid} ({name}): skipped ({})", denied.reason));
-                        continue;
                     }
-                    match termscope_sys::terminate_process(pid, Some(start_time_secs)) {
-                        Ok(()) => killed.push(pid),
-                        Err(SysError::NotFound(_)) => {}
-                        Err(err) => failed.push(format!("pid {pid} ({name}): {err}")),
+                }
+
+                // Release the input and pseudo-console handles only after the tree is
+                // gone: dropping the writer earlier could let the shell see EOF and
+                // exit on its own before the tree walk runs.
+                let writer = lock(&pty.writer).take();
+                drop(writer);
+                let master = lock(&pty.master).take();
+                drop(master);
+            }
+            Backend::External(external) => {
+                // Detach only: closing our stdin ends the bridge process while the
+                // real external terminal and its shell stay untouched.
+                let stdin = lock(&external.stdin).take();
+                drop(stdin);
+                if let Some(mut bridge) = lock(&external.bridge).take() {
+                    let deadline = Instant::now() + Duration::from_millis(600);
+                    loop {
+                        match bridge.try_wait() {
+                            Ok(Some(_)) => break,
+                            _ => {
+                                if Instant::now() >= deadline {
+                                    let _ = bridge.kill();
+                                    let _ = bridge.wait();
+                                    break;
+                                }
+                                thread::sleep(Duration::from_millis(20));
+                            }
+                        }
                     }
                 }
             }
         }
-
-        // Release the input and pseudo-console handles only after the tree is
-        // gone: dropping the writer earlier could let the shell see EOF and
-        // exit on its own before the tree walk runs.
-        let writer = lock(&shared.writer).take();
-        drop(writer);
-        let master = lock(&shared.master).take();
-        drop(master);
 
         tracing::info!(
             session = %id,

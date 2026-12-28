@@ -16,6 +16,31 @@ function base({ size = 18, ...props }: IconProps) {
   };
 }
 
+export function IconPulse(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M3 12h4l2.4-6 4.2 12 2.4-6h5" />
+    </svg>
+  );
+}
+
+export function IconSun(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+    </svg>
+  );
+}
+
+export function IconCommand(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M9 6V5a2.5 2.5 0 1 0-2.5 2.5H17.5A2.5 2.5 0 1 0 15 5v14a2.5 2.5 0 1 0 2.5-2.5h-11A2.5 2.5 0 1 0 9 19V6Z" />
+    </svg>
+  );
+}
+
 export function IconOverview(props: IconProps) {
   return (
     <svg {...base(props)}>

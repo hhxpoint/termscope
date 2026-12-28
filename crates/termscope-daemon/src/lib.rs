@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod collector;
+pub mod workspaces;
 
 pub use api::{router, serve, AppState};
 pub use collector::{spawn_collector, CollectorConfig, CollectorHandle};

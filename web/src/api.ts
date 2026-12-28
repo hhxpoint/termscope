@@ -1,12 +1,18 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AppInfo,
+  BroadcastResponse,
   CloseOutcome,
+  ExternalTerminal,
   HistorySample,
   KillResponse,
   Snapshot,
   TerminalInfo,
+  TerminalOutputResponse,
   TrimResponse,
+  WorkspaceInput,
+  WorkspaceLaunchResponse,
+  WorkspaceProfile,
 } from './types';
 
 let appInfo: AppInfo | null = null;
@@ -114,7 +120,11 @@ export const apiKillProcess = (pid: number, tree: boolean) =>
 export const apiTrimProcess = (pid: number) =>
   api<TrimResponse>(`/api/processes/${pid}/trim`, { method: 'POST' });
 
-export const apiListTerminals = () => api<{ terminals: TerminalInfo[] }>('/api/terminals');
+export const apiListTerminals = () =>
+  api<{ terminals: TerminalInfo[]; external: ExternalTerminal[] }>('/api/terminals');
+
+export const apiAttachExternal = (pid: number) =>
+  api<TerminalInfo>('/api/terminals/attach', { method: 'POST', body: { pid } });
 
 export const apiCreateTerminal = (config: {
   shell?: string;
@@ -130,7 +140,33 @@ export const apiCloseTerminal = (id: string) =>
   api<CloseOutcome>(`/api/terminals/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 export const apiTerminalOutput = (id: string, since = 0, maxBytes = 65536) =>
-  api<TerminalInfo>(`/api/terminals/${encodeURIComponent(id)}/output?since=${since}&max_bytes=${maxBytes}`);
+  api<TerminalOutputResponse>(`/api/terminals/${encodeURIComponent(id)}/output?since=${since}&max_bytes=${maxBytes}`);
+
+export const apiTerminalInput = (id: string, data: string) =>
+  api<{ ok: boolean; id: string }>(`/api/terminals/${encodeURIComponent(id)}/input`, {
+    method: 'POST',
+    body: { data },
+  });
+
+export const apiBroadcastInput = (ids: string[], data: string) =>
+  api<BroadcastResponse>('/api/terminals/broadcast', { method: 'POST', body: { ids, data } });
+
+export const apiListWorkspaces = () => api<WorkspaceProfile[]>('/api/workspaces');
+
+export const apiCreateWorkspace = (input: WorkspaceInput) =>
+  api<WorkspaceProfile>('/api/workspaces', { method: 'POST', body: input });
+
+export const apiUpdateWorkspace = (id: string, input: WorkspaceInput) =>
+  api<WorkspaceProfile>(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'PUT', body: input });
+
+export const apiDeleteWorkspace = (id: string) =>
+  api<{ removed: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+export const apiLaunchWorkspace = (id: string) =>
+  api<WorkspaceLaunchResponse>(`/api/workspaces/${encodeURIComponent(id)}/launch`, {
+    method: 'POST',
+    body: {},
+  });
 
 export function wsSnapshot(): WebSocket {
   return new WebSocket(wsBase('/api/stream', getAppInfo().token));

@@ -146,6 +146,8 @@ static EXTRA_WINDOW_SEQ: AtomicU32 = AtomicU32::new(1);
 fn open_new_window(app: &AppHandle) -> tauri::Result<String> {
     let seq = EXTRA_WINDOW_SEQ.fetch_add(1, Ordering::SeqCst);
     let label = format!("win-{seq}");
+    // Must run off the main thread: WebView2 creation blocks on callbacks that
+    // the main event loop has to pump (wry#583).
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
         .title("TermScope")
         .inner_size(1320.0, 860.0)
@@ -156,9 +158,22 @@ fn open_new_window(app: &AppHandle) -> tauri::Result<String> {
     Ok(label)
 }
 
+fn open_new_window_in_thread(app: &AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        if let Err(err) = open_new_window(&handle) {
+            tracing::error!("failed to open new window: {err}");
+            show_main_window(&handle);
+        }
+    });
+}
+
 #[tauri::command]
-fn new_window(app: AppHandle) -> Result<String, String> {
-    open_new_window(&app).map_err(|err| err.to_string())
+async fn new_window(app: AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || open_new_window(&app))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -167,6 +182,15 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+/// Hidden helper mode used by the terminal manager's external-terminal bridge.
+fn console_bridge_target() -> Option<u32> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--console-bridge") {
+        return Some(args.next().and_then(|value| value.parse().ok()).unwrap_or(0));
+    }
+    None
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -182,12 +206,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
-            "new-window" => {
-                if let Err(err) = open_new_window(app) {
-                    tracing::error!("failed to open new window: {err}");
-                    show_main_window(app);
-                }
-            }
+            "new-window" => open_new_window_in_thread(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -209,6 +228,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
+    if let Some(pid) = console_bridge_target() {
+        std::process::exit(termscope_sys::run_console_bridge(pid));
+    }
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -223,9 +245,8 @@ fn main() {
             // `--minimized`, which should only bring up the main window.
             if args.iter().any(|arg| arg == "--minimized") {
                 show_main_window(app);
-            } else if let Err(err) = open_new_window(app) {
-                tracing::error!("failed to open new window: {err}");
-                show_main_window(app);
+            } else {
+                open_new_window_in_thread(app);
             }
         }))
         .setup(|app| {

@@ -38,44 +38,91 @@ export function Processes({ snapshot, jump, pushToast, confirm }: ProcessesProps
   const [filter, setFilter] = useState('');
   const [sort, setSort] = useState<SortKey>('cpu');
   const [expanded, setExpanded] = useState<number | null>(null);
+  const [viewMode, setViewMode] = useState<'list' | 'tree'>('list');
+  const [scope, setScope] = useState<'all' | 'high' | 'gpu' | 'mem'>('all');
 
   useEffect(() => {
-    if (jump) setFilter(jump.filter);
+    if (jump) { setFilter(jump.filter); setScope('all'); setViewMode('list'); }
   }, [jump]);
 
   const processes = snapshot?.processes ?? [];
 
-  const list = useMemo(() => {
+  const compare = (a: ProcessInfo, b: ProcessInfo): number => {
+    switch (sort) {
+      case 'cpu':
+        return b.cpu_percent - a.cpu_percent || a.pid - b.pid;
+      case 'mem':
+        return b.memory_bytes - a.memory_bytes || a.pid - b.pid;
+      case 'gpu':
+        return b.gpu_percent - a.gpu_percent || b.gpu_dedicated_bytes - a.gpu_dedicated_bytes || a.pid - b.pid;
+      case 'pid':
+        return a.pid - b.pid;
+      case 'name':
+        return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.pid - b.pid;
+    }
+  };
+
+  const { list, depths, hasChildren } = useMemo(() => {
     const needle = filter.trim().toLowerCase();
-    const filtered = needle
-      ? processes.filter(
-          (process) =>
-            process.name.toLowerCase().includes(needle) ||
-            String(process.pid) === needle ||
-            (process.exe ?? '').toLowerCase().includes(needle),
-        )
-      : processes;
-    const sorted = [...filtered];
-    sorted.sort((a, b) => {
-      switch (sort) {
-        case 'cpu':
-          return b.cpu_percent - a.cpu_percent || a.pid - b.pid;
-        case 'mem':
-          return b.memory_bytes - a.memory_bytes || a.pid - b.pid;
-        case 'gpu':
-          return (
-            b.gpu_percent - a.gpu_percent ||
-            b.gpu_dedicated_bytes - a.gpu_dedicated_bytes ||
-            a.pid - b.pid
-          );
-        case 'pid':
-          return a.pid - b.pid;
-        case 'name':
-          return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.pid - b.pid;
-      }
+    const filtered = processes.filter((process) => {
+      if (scope === 'high' && process.cpu_percent < 20) return false;
+      if (scope === 'gpu' && process.gpu_percent <= 0.1 && process.gpu_dedicated_bytes <= 0) return false;
+      if (scope === 'mem' && process.memory_bytes < 512 * 1024 * 1024) return false;
+      if (!needle) return true;
+      return (
+        process.name.toLowerCase().includes(needle) ||
+        String(process.pid) === needle ||
+        (process.exe ?? '').toLowerCase().includes(needle)
+      );
     });
-    return sorted;
-  }, [processes, filter, sort]);
+    const depthMap = new Map<number, number>();
+    const childFlags = new Set<number>();
+    if (viewMode !== 'tree') {
+      return { list: [...filtered].sort(compare), depths: depthMap, hasChildren: childFlags };
+    }
+    const ids = new Set(filtered.map((p) => p.pid));
+    const children = new Map<number, ProcessInfo[]>();
+    const roots: ProcessInfo[] = [];
+    for (const process of filtered) {
+      if (process.parent_pid !== null && process.parent_pid !== process.pid && ids.has(process.parent_pid)) {
+        const bucket = children.get(process.parent_pid) ?? [];
+        bucket.push(process);
+        children.set(process.parent_pid, bucket);
+      } else {
+        roots.push(process);
+      }
+    }
+    for (const [pid] of children) childFlags.add(pid);
+    roots.sort(compare);
+    for (const bucket of children.values()) bucket.sort(compare);
+    const ordered: ProcessInfo[] = [];
+    const visited = new Set<number>();
+    const walk = (node: ProcessInfo, depth: number) => {
+      if (visited.has(node.pid) || depth > 48 || ordered.length > 10000) return;
+      visited.add(node.pid);
+      ordered.push(node);
+      depthMap.set(node.pid, depth);
+      for (const child of children.get(node.pid) ?? []) walk(child, depth + 1);
+    };
+    for (const root of roots) walk(root, 0);
+    for (const process of filtered) if (!visited.has(process.pid)) walk(process, 0);
+    return { list: ordered, depths: depthMap, hasChildren: childFlags };
+  }, [processes, filter, sort, scope, viewMode]);
+
+  const exportCsv = () => {
+    const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const header = ['PID', 'PPID', '名称', 'CPU(%)', '内存(字节)', 'GPU(%)', 'GPU专用显存(字节)', '状态', '可执行文件', '命令行'];
+    const rows = list.map((p) => [p.pid, p.parent_pid ?? '', p.name, p.cpu_percent.toFixed(2), p.memory_bytes, p.gpu_percent.toFixed(2), p.gpu_dedicated_bytes, p.status, p.exe ?? '', p.cmd ?? ''].map(escape).join(','));
+    const blob = new Blob([`﻿${header.map(escape).join(',')}\r\n${rows.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+    anchor.href = url;
+    anchor.download = `termscope-processes-${stamp}.csv`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+    pushToast(`已导出 ${list.length} 个进程的快照 CSV`, 'success');
+  };
 
   const maxCpu = useMemo(() => list.reduce((max, process) => Math.max(max, process.cpu_percent), 0.1), [list]);
   const maxMem = useMemo(() => list.reduce((max, process) => Math.max(max, process.memory_bytes), 1), [list]);
@@ -177,11 +224,22 @@ export function Processes({ snapshot, jump, pushToast, confirm }: ProcessesProps
               </button>
             ))}
           </div>
+          <div className="segmented" role="group" aria-label="显示模式">
+            <button className={viewMode === 'list' ? 'active' : ''} onClick={() => setViewMode('list')}>列表</button>
+            <button className={viewMode === 'tree' ? 'active' : ''} onClick={() => setViewMode('tree')}>进程树</button>
+          </div>
+          <button className="btn sm ghost" onClick={exportCsv}>导出 CSV</button>
         </div>
       </header>
 
+      <div className="proc-filter-strip">
+        {([['all', '全部进程'], ['high', 'CPU ≥ 20%'], ['gpu', '正在用 GPU'], ['mem', '内存 ≥ 512 MiB']] as const).map(([key, label]) => (
+          <button key={key} className={`chip-btn ${scope === key ? 'active' : ''}`} onClick={() => setScope(key)}>{label}</button>
+        ))}
+      </div>
+
       <div className="proc-summary muted">
-        显示 {list.length} / {processes.length} 个进程 · 点击任意行展开命令行、用户、线程/句柄与 I/O 详情 · 受保护的系统关键进程会被后端拒绝结束并说明原因
+        显示 {list.length} / {processes.length} 个进程 · {viewMode === 'tree' ? '按父子关系缩进展示（缩进以父进程在当前筛选结果内为前提） · ' : ''}点击任意行展开命令行、用户、线程/句柄与 I/O 详情 · 受保护的系统关键进程会被后端拒绝结束并说明原因
       </div>
 
       <div className="panel proc-panel">
@@ -205,8 +263,10 @@ export function Processes({ snapshot, jump, pushToast, confirm }: ProcessesProps
                   onClick={() => setExpanded(isOpen ? null : process.pid)}
                 >
                   <span className="mono pid-cell">#{process.pid}</span>
-                  <span className="name-cell">
+                  <span className="name-cell" style={viewMode === 'tree' ? { paddingLeft: `${Math.min(depths.get(process.pid) ?? 0, 8) * 16}px` } : undefined}>
                     <span className="proc-name ellipsis" title={process.exe ?? process.name}>
+                      {viewMode === 'tree' && (depths.get(process.pid) ?? 0) > 0 && <span className="mono muted tree-glyph">└ </span>}
+                      {viewMode === 'tree' && (depths.get(process.pid) ?? 0) === 0 && hasChildren.has(process.pid) && <span className="mono tree-glyph">▾ </span>}
                       {process.name}
                     </span>
                     <span className="proc-sub ellipsis">

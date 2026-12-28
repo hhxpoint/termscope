@@ -8,9 +8,12 @@ interface SettingsProps {
   info: AppInfo;
   setInfo: (info: AppInfo) => void;
   pushToast: (message: string, kind?: ToastKind) => void;
+  theme: 'ember' | 'paper';
+  onThemeChange: (theme: 'ember' | 'paper') => void;
 }
 
-export function Settings({ info, setInfo, pushToast }: SettingsProps) {
+export function Settings({ info, setInfo, pushToast, theme, onThemeChange }: SettingsProps) {
+  const [fontSize, setFontSize] = useState(() => Number(localStorage.getItem('termscope_term_font') ?? 13) || 13);
   const [busy, setBusy] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
@@ -61,6 +64,59 @@ export function Settings({ info, setInfo, pushToast }: SettingsProps) {
       </header>
 
       <div className="settings-grid">
+        <section className="panel settings-card">
+          <div className="panel-head">
+            <h2>外观与主题</h2>
+            <span className="panel-hint">跨窗口实时同步</span>
+          </div>
+          <div className="theme-choice-grid">
+            <button className={`theme-swatch ember ${theme === 'ember' ? 'active' : ''}`} onClick={() => onThemeChange('ember')}>
+              <span className="swatch-preview"><i /><i /><i /></span>
+              <strong>暖铜 Ember</strong>
+              <span>深烘铜棕底色 · 琥珀强调 · 适合长时间盯盘</span>
+            </button>
+            <button className={`theme-swatch paper ${theme === 'paper' ? 'active' : ''}`} onClick={() => onThemeChange('paper')}>
+              <span className="swatch-preview"><i /><i /><i /></span>
+              <strong>暖纸 Paper</strong>
+              <span>宣纸暖白底色 · 朱砂点缀 · 适合明亮环境阅读</span>
+            </button>
+          </div>
+          <div className="setting-row font-size-row">
+            <div>
+              <div className="setting-title">终端字号</div>
+              <div className="setting-desc">实时作用于当前已打开的终端窗格，并保存为新会话默认字号。</div>
+            </div>
+            <div className="segmented">
+              {[12, 13, 14, 15].map((size) => (
+                <button
+                  key={size}
+                  className={fontSize === size ? 'active' : ''}
+                  onClick={() => {
+                    setFontSize(size);
+                    localStorage.setItem('termscope_term_font', String(size));
+                    window.dispatchEvent(new CustomEvent('termscope:font', { detail: size }));
+                  }}
+                >
+                  {size}px
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="panel settings-card">
+          <div className="panel-head">
+            <h2>键盘与效率</h2>
+            <span className="panel-hint">全键盘可达</span>
+          </div>
+          <div className="shortcut-list">
+            <div><kbd>Ctrl</kbd> + <kbd>K</kbd><span>唤醒全局指令台，检索页面、工作区与进程</span></div>
+            <div><kbd>↑</kbd> <kbd>↓</kbd> + <kbd>Enter</kbd><span>在指令台中选择并执行命令</span></div>
+            <div><kbd>Esc</kbd><span>关闭指令台、工作区编辑器或确认弹窗</span></div>
+            <div><kbd>Enter</kbd><span>在广播编辑器中立即向目标会话发送命令</span></div>
+          </div>
+        </section>
+
         <section className="panel settings-card">
           <div className="panel-head">
             <h2>开机自启</h2>

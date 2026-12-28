@@ -12,11 +12,13 @@
 compile_error!("termscope-sys currently targets Windows only");
 
 pub mod autostart;
+pub mod bridge;
 
 mod gpu;
 mod monitor;
 mod win;
 
+pub use bridge::{run_console_bridge, BridgeMessage};
 pub use gpu::{GpuMonitor, GpuSample, ProcessGpuUsage};
 pub use monitor::{quick_process_table, Monitor, ProcessIdentity};
 pub use win::{

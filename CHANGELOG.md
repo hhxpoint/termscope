@@ -4,6 +4,38 @@ All notable changes to TermScope are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-28
+
+### Added
+- **暖铜 / 暖纸双主题设计系统**：全新 Ember 暖铜深色与 Paper 暖纸浅色主题（`data-theme` + CSS 变量），顶栏一键切换并跨窗口实时同步；xterm.js 配色与主题联动；设置页支持终端字号实时调整（12/13/14/15px）。
+- **资源洞察与持续阈值告警**：新增「资源洞察」视图，提供 CPU 均值/P50/P95、内存 P95、GPU 峰值与核心离散度 σ 指标，多维时间序列图（CPU/内存/GPU/显存可切换图例）、核心负载排行、进程生灭快照差分观察与历史 CSV 导出（UTF-8 BOM）。后端 `HistorySample` 新增 `gpu_percent` 与 `gpu_mem_percent`（`#[serde(default)]` 向后兼容）。
+- **告警规则引擎**：连续 N 次采样越限才触发、60 秒冷却抑制告警风暴；基于 `localStorage` 租约（3.5s TTL）在多窗口间选举单一评估者，规则与事件跨窗口同步，支持自定义指标/阈值/持续次数与预设模板。
+- **多终端协同工作区**：`WorkspaceStore` 持久化到 `%APPDATA%\TermScope\workspaces.json`（临时文件 + 原子重命名写入），内置「全栈协同开发 / Rust 构建矩阵 / 系统应急诊断」3 组预设，支持 1–8 路会话 CRUD 与参数校验；`POST /api/workspaces/{id}/launch` 批量创建 ConPTY 会话并在提示符就绪后投递启动命令。
+- **1/2/4 独立分屏、命令片段库与广播**：多终端视图支持单屏/双屏/四宫格独立窗格（每格可下拉切换不同会话）；命令片段库支持内置片段与自定义本地保存；显式广播模式支持勾选目标会话（默认全部运行中会话）并调用 `POST /api/terminals/broadcast` 一次投递到多个会话，返回逐会话 `delivered` / `failed` 明细。
+- **全局指令台**：`Ctrl+K` 呼出，支持页面跳转、新建 CMD/PowerShell、切换主题、新建共享后端窗口、启动工作区，以及按进程名或 PID 检索并定位到进程页；完整键盘上下选择与 Enter 执行、Esc 关闭。
+- **进程树与治理增强**：进程页新增列表/进程树切换（防循环与深度上限保护、层级缩进）、快捷范围筛选（CPU ≥ 20% / 正在用 GPU / 内存 ≥ 512 MiB）与当前筛选结果 CSV 导出。
+- 总览新增综合负载压力态势带（CPU 45% + 内存 35% + GPU 20% 加权）与快捷操作入口；顶栏常驻全局指令台、主题切换、快速会话与多开窗口入口。
+
+### Changed
+- 仪表盘由冷色青蓝改为暖铜棕 + 琥珀金配色；版本号统一升级至 `0.5.0`。
+- 单元测试扩充至 55 项（工作区 CRUD/原子持久化/输入校验、GPU 历史字段等）。
+
+### Fixed
+- **多窗口创建在 Windows 主线程死锁**：此前 `new_window` 为同步 IPC 命令（在主线程执行），托盘与单实例回调也在主线程直接调用 `WebviewWindowBuilder::build()`，导致 WebView2 初始化等待主事件循环分发回调而永久卡在 `about:blank`、主事件循环阻塞。现改为 `async` IPC 命令（`spawn_blocking`）与独立工作线程（`std::thread::spawn`）执行 `.build()`，主事件循环保持消息泵转发；打开窗口的标签在构建完成后返回，失败时记录错误并唤起主窗口。
+
+## [0.4.0] - 2026-12-17
+
+### Added
+- **External terminal discovery**: `GET /api/terminals` now returns an `external` list of interactive shells running anywhere on the machine outside TermScope (Windows Terminal tabs, classic console windows, IDE terminals ...), computed live from each snapshot. One-shot invocations (`cmd /c`, `powershell -Command`) and shells already managed/mirrored are filtered out; console brokers (`OpenConsole.exe`/`conhost.exe`) resolve to the real terminal host in `parent_name`.
+- **External terminal mirroring with two-way sync**: `POST /api/terminals/attach { "pid": N }` spawns a hidden console bridge (`TermScope.exe|termscope-cli.exe --console-bridge <pid>`) that attaches to the target console (ConPTY or classic conhost), mirrors the visible screen as live ANSI frames and injects xterm.js input as Win32 key events — typing on either side is reflected on the other. Closing a mirrored session only detaches the bridge; the external terminal is never terminated.
+- **Terminal UI**: new **外部终端** section in the 终端 view with live candidates and 接入 buttons; mirrored sessions get an 外部/外部镜像 badge, 双向同步 status, and 断开 action (detach-only).
+- **Process command lines** are now populated in snapshots (`ProcessRefreshKind::with_cmd`), improving process details and external-shell filtering.
+- Bridge input mapping covers printable text (including Unicode fallback), Enter/Tab/Backspace/Esc, Ctrl+letter, arrow keys, Home/End/Delete/PageUp/PageDown.
+
+### Notes
+- External mirroring relies on the Win32 console API (`AttachConsole`, `CONIN$`/`CONOUT$`, `ReadConsoleOutputCharacterW`, `WriteConsoleInputW`) and therefore requires the same user/session and a non-elevated target; elevated consoles report an attach error inside the session view. Full-screen TUI apps are mirrored as screen snapshots; scrollback of the real window is not part of the mirrored view.
+- Snapshot/terminal JSON is backwards compatible (new `kind` field defaults to `con_pty` when omitted).
+
 ## [0.3.1] - 2026-12-16
 
 ### Added
@@ -57,6 +89,8 @@ All notable changes to TermScope are documented here. The format follows
 - Rust workspace foundations: `termscope-core` (snapshot model, process tree/sort, history ring, safety policy), `termscope-sys` (sysinfo monitor, Win32 wrappers for critical-process check, PID-checked termination, working-set trimming, elevation check), `termscope-daemon` (sampler thread, HTTP/WS API), and `termscope-cli` (`ps`, `sys`, `top`, `kill`, `trim`, `serve`).
 - Local loopback HTTP + WebSocket API with bearer-token auth, constant-time token comparison, protected-process list + `IsProcessCritical` guard, and history ring endpoint.
 
+[0.5.0]: https://github.com/hhxpoint/termscope/releases/tag/v0.5.0
+[0.4.0]: https://github.com/hhxpoint/termscope/releases/tag/v0.4.0
 [0.3.1]: https://github.com/hhxpoint/termscope/releases/tag/v0.3.1
 [0.3.0]: https://github.com/hhxpoint/termscope/releases/tag/v0.3.0
 [0.2.0]: https://github.com/hhxpoint/termscope/releases/tag/v0.2.0
